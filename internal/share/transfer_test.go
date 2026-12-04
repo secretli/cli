@@ -176,7 +176,7 @@ func TestTheReceiverHearsThatTheSenderStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	id := base64.RawURLEncoding.EncodeToString(party.SID)
-	opened, err := c.OpenTransfer(context.Background(), id, offer.Share)
+	opened, err := c.OpenTransfer(context.Background(), id, offer.Share, offer.EncapsulationKey)
 	if err != nil {
 		t.Fatal(err)
 	}

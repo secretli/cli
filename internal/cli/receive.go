@@ -160,6 +160,11 @@ func describeReceiveError(err error) error {
 		return explain(err, "no transfer with that number; check the code, or ask for a new one")
 	case errors.Is(err, share.ErrTransferClaimed):
 		return explain(err, "that code was already used; ask for a new one")
+	case errors.Is(err, share.ErrTooOld):
+		// The transfer was not taken: the same code works once this is newer.
+		return explain(err, "this secretli is too old to receive with this code; "+howToUpdate+" and try the code again")
+	case errors.Is(err, share.ErrPeerTooOld):
+		return explain(err, "the sender's secretli is out of date; ask them to update it, or to reload the page in a browser, and to send a new code")
 	case errors.Is(err, transfer.ErrCodeMismatch):
 		return explain(err, "the code didn't match; ask for a new code")
 	case isEnded && ended.Reason == "cancelled":

@@ -24,8 +24,16 @@ var (
 	ErrNoSuchTransfer = errors.New("no transfer with that number")
 	// ErrTransferClaimed is a nameplate someone else claimed already.
 	ErrTransferClaimed = errors.New("that code was already used")
-	// ErrBadTransfer is a transfer whose id the relay handed back mangled.
+	// ErrBadTransfer is a transfer the relay handed back mangled: its id, or
+	// an offer with an encapsulation key that the relay does not name as one
+	// of this secretli's version. Such a transfer is not run.
 	ErrBadTransfer = errors.New("the relay answered with a broken transfer")
+	// ErrTooOld is the relay refusing this secretli's version of the
+	// hand-over: the relay speaks a newer one, or the code's sender does.
+	ErrTooOld = errors.New("this secretli is too old to hand over links with a code")
+	// ErrPeerTooOld is a code whose sender speaks an older version of the
+	// hand-over. The transfer stays unclaimed.
+	ErrPeerTooOld = errors.New("the other device runs an outdated secretli")
 )
 
 // Origin is a server's URL the way a browser writes its origin: scheme and
@@ -83,8 +91,13 @@ func SendWithCode(ctx context.Context, c *api.Client, link string, ready func(co
 		return err
 	}
 	transferID := base64.RawURLEncoding.EncodeToString(sid)
-	opened, err := c.OpenTransfer(ctx, transferID, offer.Share)
+	opened, err := c.OpenTransfer(ctx, transferID, offer.Share, offer.EncapsulationKey)
 	if err != nil {
+		// A relay that no longer carries this version says so here. No other
+		// device is in the transfer yet that could be the one behind.
+		if refusalReason(err) == api.ReasonClientTooOld {
+			return ErrTooOld
+		}
 		return err
 	}
 	ready(transfer.Code{Nameplate: opened.Nameplate, Words: words}, opened.ExpiresAt)
@@ -98,8 +111,11 @@ func SendWithCode(ctx context.Context, c *api.Client, link string, ready func(co
 }
 
 // ReceiveWithCode claims the transfer behind a code and returns the link it
-// carries. The errors are those of SendWithCode, and ErrNoSuchTransfer or
-// ErrTransferClaimed for a nameplate that cannot be claimed.
+// carries. The errors are those of SendWithCode, ErrNoSuchTransfer or
+// ErrTransferClaimed for a nameplate that cannot be claimed, and ErrTooOld
+// or ErrPeerTooOld for a transfer of another version, which stays unclaimed.
+// An offer that comes without the sender's encapsulation key, as one of
+// version 1 does, is never run as an older one: it is a mismatch.
 func ReceiveWithCode(ctx context.Context, c *api.Client, code transfer.Code) (string, error) {
 	origin, err := Origin(c.BaseURL)
 	if err != nil {
@@ -112,6 +128,12 @@ func ReceiveWithCode(ctx context.Context, c *api.Client, code transfer.Code) (st
 	case api.IsStatus(err, http.StatusConflict):
 		return "", ErrTransferClaimed
 	case err != nil:
+		switch refusalReason(err) {
+		case api.ReasonClientTooOld:
+			return "", ErrTooOld
+		case api.ReasonPeerTooOld:
+			return "", ErrPeerTooOld
+		}
 		return "", err
 	}
 	relay := receiverRelay{relay{c: c, id: claimed.TransferID, token: claimed.ReceiverToken}}
@@ -120,12 +142,33 @@ func ReceiveWithCode(ctx context.Context, c *api.Client, code transfer.Code) (st
 		relay.release(ctx)
 		return "", ErrBadTransfer
 	}
+	// An offer with an encapsulation key has to be one the relay names as
+	// this version's. One without a key, or with one that fails its check, is
+	// the library's to refuse: a mismatch (FORMAT.md section 11.3), whatever
+	// the relay says of it.
+	if len(claimed.EncapsulationKey) != 0 && claimed.Version != api.TransferVersion {
+		relay.release(ctx)
+		return "", ErrBadTransfer
+	}
 	party := transfer.Party{Words: code.Words, SID: sid, Origin: origin}
-	link, err := transfer.Receive(ctx, relay, party, claimed.Offer)
+	link, err := transfer.Receive(ctx, relay, party, claimed.Offer, claimed.EncapsulationKey)
 	if err != nil && !transferOver(err) {
 		relay.release(ctx)
 	}
 	return link, err
+}
+
+// refusalReason is the reason the relay gives for a refusal over a
+// transfer's version, or "": it names the side that is behind in the
+// details of a 400. Its words are for clients from before they knew of
+// versions, and are not looked at.
+func refusalReason(err error) string {
+	var apiErr *api.Error
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
+		return ""
+	}
+	reason, _ := apiErr.Details["reason"].(string)
+	return reason
 }
 
 // transferOver reports whether the transfer has ended on the relay already:
@@ -165,7 +208,9 @@ func (r senderRelay) AwaitAnswer(ctx context.Context) (transfer.Answer, error) {
 			return transfer.Answer{}, ended(err)
 		}
 		if answer != nil {
-			return transfer.Answer{Share: answer.Share, Confirmation: answer.Confirmation}, nil
+			// An answer without a ciphertext reaches the library as none, which
+			// it takes for a mismatch.
+			return transfer.Answer{Share: answer.Share, Ciphertext: answer.Ciphertext, Confirmation: answer.Confirmation}, nil
 		}
 	}
 }
@@ -177,7 +222,9 @@ func (r senderRelay) Deliver(ctx context.Context, sealed []byte) error {
 type receiverRelay struct{ relay }
 
 func (r receiverRelay) Answer(ctx context.Context, answer transfer.Answer) error {
-	return ended(r.c.PostTransferAnswer(ctx, r.id, r.token, api.TransferAnswer{Share: answer.Share, Confirmation: answer.Confirmation}))
+	return ended(r.c.PostTransferAnswer(ctx, r.id, r.token, api.TransferAnswer{
+		Share: answer.Share, Ciphertext: answer.Ciphertext, Confirmation: answer.Confirmation,
+	}))
 }
 
 func (r receiverRelay) AwaitDelivery(ctx context.Context) ([]byte, error) {

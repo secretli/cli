@@ -12,6 +12,21 @@ import (
 	"time"
 )
 
+// TransferVersion is the version of the hand-over this client speaks
+// (FORMAT.md section 11): CPace together with an ML-KEM-768 encapsulation.
+// It tells the relay so when it opens a transfer and when it claims one,
+// and the relay hands a transfer only to a receiver of its own version.
+const TransferVersion = 2
+
+// Why the relay refuses to open or to hand out a transfer over its version:
+// the reason in the details of a 400.
+const (
+	// ReasonClientTooOld: this client is the side that has to update.
+	ReasonClientTooOld = "client_too_old"
+	// ReasonPeerTooOld: the sender of the transfer is.
+	ReasonPeerTooOld = "peer_too_old"
+)
+
 // OpenedTransfer is a short-code transfer the sender opened: the nameplate
 // that goes into the code, and the sender's token for its legs.
 type OpenedTransfer struct {
@@ -21,29 +36,44 @@ type OpenedTransfer struct {
 }
 
 // ClaimedTransfer is a transfer the receiver joined by its nameplate: its id,
-// which is the session id, the receiver's token and the sender's offer.
+// which is the session id, the receiver's token and the sender's offer, its
+// share and its encapsulation key.
 type ClaimedTransfer struct {
 	TransferID    string
 	ReceiverToken string
-	Offer         []byte
-	ExpiresAt     time.Time
+	// Version is the transfer's as the relay states it, and 0 when it
+	// states none, as a relay from before version 2 does.
+	Version int
+	Offer   []byte
+	// EncapsulationKey is empty when the relay sent none.
+	EncapsulationKey []byte
+	ExpiresAt        time.Time
 }
 
-// TransferAnswer is the receiver's leg: its share and confirmation tag.
+// TransferAnswer is the receiver's leg: its share, its ML-KEM ciphertext
+// and its confirmation tag.
 type TransferAnswer struct {
-	Share        []byte
+	Share []byte
+	// Ciphertext is empty when the relay sent none.
+	Ciphertext   []byte
 	Confirmation []byte
 }
 
-// OpenTransfer opens a transfer with the sender's offer. The sender picks
-// the id, because its offer depends on it.
-func (c *Client) OpenTransfer(ctx context.Context, transferID string, offer []byte) (*OpenedTransfer, error) {
+// OpenTransfer opens a transfer with the sender's offer, its share and its
+// encapsulation key. The sender picks the id, because its offer depends on
+// it.
+func (c *Client) OpenTransfer(ctx context.Context, transferID string, offer, encapsulationKey []byte) (*OpenedTransfer, error) {
 	var body struct {
 		Nameplate   int    `json:"nameplate"`
 		SenderToken string `json:"sender_token"`
 		ExpiresAt   string `json:"expires_at"`
 	}
-	payload, err := json.Marshal(map[string]string{"transfer_id": transferID, "offer": encodeValue(offer)})
+	payload, err := json.Marshal(struct {
+		TransferID string `json:"transfer_id"`
+		Offer      string `json:"offer"`
+		Version    int    `json:"version"`
+		EK         string `json:"ek"`
+	}{transferID, encodeValue(offer), TransferVersion, encodeValue(encapsulationKey)})
 	if err != nil {
 		return nil, fmt.Errorf("encode transfer: %w", err)
 	}
@@ -59,14 +89,19 @@ func (c *Client) OpenTransfer(ctx context.Context, transferID string, offer []by
 
 // ClaimTransfer joins the transfer under a nameplate. A nameplate can be
 // claimed once: 404 means there is no such transfer, 409 that it was taken.
+// A transfer of another version is not handed out and stays unclaimed: that
+// is a 400 whose details name the reason, ReasonClientTooOld or
+// ReasonPeerTooOld.
 func (c *Client) ClaimTransfer(ctx context.Context, nameplate int) (*ClaimedTransfer, error) {
 	var body struct {
 		TransferID    string `json:"transfer_id"`
 		ReceiverToken string `json:"receiver_token"`
+		Version       int    `json:"version"`
 		Offer         string `json:"offer"`
+		EK            string `json:"ek"`
 		ExpiresAt     string `json:"expires_at"`
 	}
-	payload, err := json.Marshal(map[string]int{"nameplate": nameplate})
+	payload, err := json.Marshal(map[string]int{"nameplate": nameplate, "version": TransferVersion})
 	if err != nil {
 		return nil, fmt.Errorf("encode claim: %w", err)
 	}
@@ -77,16 +112,25 @@ func (c *Client) ClaimTransfer(ctx context.Context, nameplate int) (*ClaimedTran
 	if err != nil {
 		return nil, fmt.Errorf("transfer offer: %w", err)
 	}
+	encapsulationKey, err := DecodeValue(body.EK)
+	if err != nil {
+		return nil, fmt.Errorf("transfer encapsulation key: %w", err)
+	}
 	expires, err := time.Parse(time.RFC3339, body.ExpiresAt)
 	if err != nil {
 		return nil, fmt.Errorf("transfer expires_at: %w", err)
 	}
-	return &ClaimedTransfer{TransferID: body.TransferID, ReceiverToken: body.ReceiverToken, Offer: offer, ExpiresAt: expires}, nil
+	return &ClaimedTransfer{
+		TransferID: body.TransferID, ReceiverToken: body.ReceiverToken, Version: body.Version,
+		Offer: offer, EncapsulationKey: encapsulationKey, ExpiresAt: expires,
+	}, nil
 }
 
 // PostTransferAnswer stores the receiver's answer. Repeating it is safe.
 func (c *Client) PostTransferAnswer(ctx context.Context, transferID, token string, answer TransferAnswer) error {
-	payload, err := json.Marshal(map[string]string{"share": encodeValue(answer.Share), "confirmation": encodeValue(answer.Confirmation)})
+	payload, err := json.Marshal(map[string]string{
+		"share": encodeValue(answer.Share), "ct": encodeValue(answer.Ciphertext), "confirmation": encodeValue(answer.Confirmation),
+	})
 	if err != nil {
 		return fmt.Errorf("encode answer: %w", err)
 	}
@@ -98,6 +142,7 @@ func (c *Client) PostTransferAnswer(ctx context.Context, transferID, token strin
 func (c *Client) AwaitTransferAnswer(ctx context.Context, transferID, token string) (*TransferAnswer, error) {
 	var body struct {
 		Share        string `json:"share"`
+		CT           string `json:"ct"`
 		Confirmation string `json:"confirmation"`
 	}
 	ok, err := c.longPoll(ctx, transferPath(transferID, "/answer"), token, &body)
@@ -108,11 +153,15 @@ func (c *Client) AwaitTransferAnswer(ctx context.Context, transferID, token stri
 	if err != nil {
 		return nil, fmt.Errorf("answer share: %w", err)
 	}
+	ciphertext, err := DecodeValue(body.CT)
+	if err != nil {
+		return nil, fmt.Errorf("answer ciphertext: %w", err)
+	}
 	confirmation, err := DecodeValue(body.Confirmation)
 	if err != nil {
 		return nil, fmt.Errorf("answer confirmation: %w", err)
 	}
-	return &TransferAnswer{Share: share, Confirmation: confirmation}, nil
+	return &TransferAnswer{Share: share, Ciphertext: ciphertext, Confirmation: confirmation}, nil
 }
 
 // PostTransferDelivery stores the sealed link, which ends the transfer.
