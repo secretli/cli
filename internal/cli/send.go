@@ -116,10 +116,17 @@ func (x *explained) Unwrap() error { return x.err }
 
 func explain(err error, msg string) error { return &explained{msg: msg, err: err} }
 
+// howToUpdate tells how to get a newer secretli, for when this one is too
+// old to hand a link over. Homebrew is the install the README leads with;
+// the others update the way they installed.
+const howToUpdate = "update it (with Homebrew: brew upgrade secretli)"
+
 // describeSendError says what went wrong on the sending side.
 func describeSendError(err error) error {
 	ended, isEnded := errors.AsType[*transfer.EndedError](err)
 	switch {
+	case errors.Is(err, share.ErrTooOld):
+		return explain(err, "this secretli is too old to send with a code; "+howToUpdate+" and run send again")
 	case errors.Is(err, transfer.ErrCodeMismatch):
 		return explain(err, "the code didn't match; run send again for a new code")
 	case isEnded && ended.Reason == "cancelled":

@@ -109,6 +109,12 @@ jobs:
       DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     with:
       cli_ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      # Temporary, while handing a link over with a code moves to its second
+      # version: this client speaks only that one, and the published web app
+      # still only the first, so the web app comes from the branch that
+      # moves it too. Goes once that branch is merged and published, before
+      # the next release: release.yml runs with the published web app.
+      web_ref: transfer-v2
 
   # Every system a release ships for has to build on every change, so a
   # break on one of them shows up here and not on release day.
