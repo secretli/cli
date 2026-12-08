@@ -285,6 +285,34 @@ func TestAnOfferTheRelayDoesNotNameAsVersion2IsNotRun(t *testing.T) {
 	}
 }
 
+// A claim the relay grants with an answer that does not decode is claimed
+// all the same: the receiver stops and lets the sender go at once, rather
+// than leave it waiting until the transfer expires.
+func TestABrokenClaimAnswerReleasesTheTransfer(t *testing.T) {
+	id := b64(randomBytes(t, transfer.SIDSize))
+	key := fmt.Sprintf(`,"version":2,"ek":%q`, b64(randomBytes(t, transfer.EncapsulationKeySize)))
+	expires := time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339)
+	token := b64(randomBytes(t, 32))
+	for what, body := range map[string]string{
+		"an offer that is no base64url": fmt.Sprintf(`{"transfer_id":%q,"receiver_token":%q,"offer":"not base64!","expires_at":%q%s}`, id, token, expires, key),
+		"a key that is no base64url": fmt.Sprintf(`{"transfer_id":%q,"receiver_token":%q,"offer":%q,"expires_at":%q,"version":2,"ek":"not base64!"}`,
+			id, token, b64(randomBytes(t, 32)), expires),
+		"an expiry that is no time": fmt.Sprintf(`{"transfer_id":%q,"receiver_token":%q,"offer":%q,"expires_at":"soon"%s}`, id, token, b64(randomBytes(t, 32)), key),
+	} {
+		stub := newStubRelay(t, map[string]canned{"POST /api/v1/transfers/claim": {http.StatusOK, body}})
+
+		_, err := share.ReceiveWithCode(context.Background(), api.New(stub.URL), transfer.Code{Nameplate: 7, Words: [2]string{"acid", "rocket"}})
+
+		if !errors.Is(err, share.ErrBadTransfer) {
+			t.Errorf("%s: receive = %v, want ErrBadTransfer", what, err)
+		}
+		want := []string{"POST /api/v1/transfers/claim", "DELETE /api/v1/transfers/" + id + "?reason=cancelled"}
+		if got := stub.requests(); !slices.Equal(got, want) {
+			t.Errorf("%s: the relay was asked %q, want %q", what, got, want)
+		}
+	}
+}
+
 // There is no way back to version 1: an offer without an encapsulation key,
 // as a version 1 sender's is, and one whose key fails its check are a
 // mismatch, as section 11.3 has it, and nothing is answered.
