@@ -112,10 +112,11 @@ func SendWithCode(ctx context.Context, c *api.Client, link string, ready func(co
 
 // ReceiveWithCode claims the transfer behind a code and returns the link it
 // carries. The errors are those of SendWithCode, ErrNoSuchTransfer or
-// ErrTransferClaimed for a nameplate that cannot be claimed, and ErrTooOld
-// or ErrPeerTooOld for a transfer of another version, which stays unclaimed.
-// An offer that comes without the sender's encapsulation key, as one of
-// version 1 does, is never run as an older one: it is a mismatch.
+// ErrTransferClaimed for a nameplate that cannot be claimed, ErrTooOld or
+// ErrPeerTooOld when the relay refuses the claim over the version, which
+// takes nothing, and ErrBadTransfer for a claim whose answer is broken. An
+// offer that comes without the sender's encapsulation key, as one of
+// version 1 did, is never run as an older one: it is a mismatch.
 func ReceiveWithCode(ctx context.Context, c *api.Client, code transfer.Code) (string, error) {
 	origin, err := Origin(c.BaseURL)
 	if err != nil {
@@ -128,6 +129,12 @@ func ReceiveWithCode(ctx context.Context, c *api.Client, code transfer.Code) (st
 	case api.IsStatus(err, http.StatusConflict):
 		return "", ErrTransferClaimed
 	case err != nil:
+		// Claimed, but not with anything to run: let the sender go now
+		// rather than at the expiry.
+		if broken, ok := errors.AsType[*api.BrokenClaimError](err); ok {
+			relay{c: c, id: broken.TransferID, token: broken.ReceiverToken}.release(ctx)
+			return "", ErrBadTransfer
+		}
 		switch refusalReason(err) {
 		case api.ReasonClientTooOld:
 			return "", ErrTooOld

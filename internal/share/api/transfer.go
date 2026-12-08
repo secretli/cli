@@ -15,7 +15,7 @@ import (
 // TransferVersion is the version of the hand-over this client speaks
 // (FORMAT.md section 11): CPace together with an ML-KEM-768 encapsulation.
 // It tells the relay so when it opens a transfer and when it claims one,
-// and the relay hands a transfer only to a receiver of its own version.
+// and the relay refuses both when this client is behind.
 const TransferVersion = 2
 
 // Why the relay refuses to open or to hand out a transfer over its version:
@@ -23,7 +23,9 @@ const TransferVersion = 2
 const (
 	// ReasonClientTooOld: this client is the side that has to update.
 	ReasonClientTooOld = "client_too_old"
-	// ReasonPeerTooOld: the sender of the transfer is.
+	// ReasonPeerTooOld: the sender of the transfer is. The relay of today
+	// carries one version and never says so; one that carries two while
+	// the hand-over moves to the next does.
 	ReasonPeerTooOld = "peer_too_old"
 )
 
@@ -42,13 +44,26 @@ type ClaimedTransfer struct {
 	TransferID    string
 	ReceiverToken string
 	// Version is the transfer's as the relay states it, and 0 when it
-	// states none, as a relay from before version 2 does.
+	// states none, which no relay of today does.
 	Version int
 	Offer   []byte
 	// EncapsulationKey is empty when the relay sent none.
 	EncapsulationKey []byte
 	ExpiresAt        time.Time
 }
+
+// BrokenClaimError is a claim the relay granted with an answer that does not
+// decode. The transfer is claimed nonetheless, so it carries what closing it
+// takes.
+type BrokenClaimError struct {
+	TransferID    string
+	ReceiverToken string
+	Err           error
+}
+
+func (e *BrokenClaimError) Error() string { return e.Err.Error() }
+
+func (e *BrokenClaimError) Unwrap() error { return e.Err }
 
 // TransferAnswer is the receiver's leg: its share, its ML-KEM ciphertext
 // and its confirmation tag.
@@ -89,9 +104,10 @@ func (c *Client) OpenTransfer(ctx context.Context, transferID string, offer, enc
 
 // ClaimTransfer joins the transfer under a nameplate. A nameplate can be
 // claimed once: 404 means there is no such transfer, 409 that it was taken.
-// A transfer of another version is not handed out and stays unclaimed: that
-// is a 400 whose details name the reason, ReasonClientTooOld or
-// ReasonPeerTooOld.
+// A claim the relay refuses over the version is a 400 whose details name the
+// reason, ReasonClientTooOld or ReasonPeerTooOld, and takes nothing. An
+// answer whose values do not decode is a *BrokenClaimError: the transfer is
+// claimed all the same, and the caller has to let it go.
 func (c *Client) ClaimTransfer(ctx context.Context, nameplate int) (*ClaimedTransfer, error) {
 	var body struct {
 		TransferID    string `json:"transfer_id"`
@@ -108,17 +124,20 @@ func (c *Client) ClaimTransfer(ctx context.Context, nameplate int) (*ClaimedTran
 	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/transfers/claim", jsonHeaders(""), payload, &body); err != nil {
 		return nil, err
 	}
+	broken := func(what string, err error) error {
+		return &BrokenClaimError{TransferID: body.TransferID, ReceiverToken: body.ReceiverToken, Err: fmt.Errorf("%s: %w", what, err)}
+	}
 	offer, err := DecodeValue(body.Offer)
 	if err != nil {
-		return nil, fmt.Errorf("transfer offer: %w", err)
+		return nil, broken("transfer offer", err)
 	}
 	encapsulationKey, err := DecodeValue(body.EK)
 	if err != nil {
-		return nil, fmt.Errorf("transfer encapsulation key: %w", err)
+		return nil, broken("transfer encapsulation key", err)
 	}
 	expires, err := time.Parse(time.RFC3339, body.ExpiresAt)
 	if err != nil {
-		return nil, fmt.Errorf("transfer expires_at: %w", err)
+		return nil, broken("transfer expires_at", err)
 	}
 	return &ClaimedTransfer{
 		TransferID: body.TransferID, ReceiverToken: body.ReceiverToken, Version: body.Version,
