@@ -25,8 +25,9 @@ import (
 
 // This secretli speaks version 2 of the hand-over and nothing else. The
 // tests here are about where it meets something that does not: a client
-// that still speaks version 1, which the relay carries as long as such
-// clients are in use, and a relay that answers as none of today's does.
+// that still speaks version 1, and a relay that answers as none of today's
+// does. What the relay does with a version 1 transfer is the server's to
+// test; these hold whether the relay still carries one or not.
 
 func randomBytes(t *testing.T, n int) []byte {
 	t.Helper()
@@ -81,44 +82,8 @@ func reason(answer map[string]any) string {
 	return reason
 }
 
-// The released clients speak version 1. A code of theirs is refused here
-// with the word that its sender is behind, and stays there for a receiver
-// like its sender.
-func TestACodeFromAnOlderSenderIsRefusedAndStaysUnclaimed(t *testing.T) {
-	srv := newRelayServer(t)
-	id := b64(randomBytes(t, transfer.SIDSize))
-	status, opened := request(t, http.MethodPost, srv.URL+"/api/v1/transfers", "", map[string]any{"transfer_id": id, "offer": b64(randomBytes(t, 32))})
-	if status != http.StatusCreated {
-		t.Fatalf("an older sender's transfer: status %d, %v", status, opened)
-	}
-	nameplate, _ := opened["nameplate"].(float64)
-	senderToken, _ := opened["sender_token"].(string)
-	t.Cleanup(func() { request(t, http.MethodDelete, srv.URL+"/api/v1/transfers/"+id, senderToken, nil) })
-
-	code := transfer.Code{Nameplate: int(nameplate), Words: [2]string{"acid", "rocket"}}
-	if _, err := share.ReceiveWithCode(context.Background(), clientFor(srv), code); !errors.Is(err, share.ErrPeerTooOld) {
-		t.Fatalf("receive = %v, want ErrPeerTooOld", err)
-	}
-	if fake := srv.Fake(); fake != nil {
-		if states := fake.Transfers(); len(states) != 1 || states[0].Claimed || states[0].Closed != "" {
-			t.Errorf("after the refusal the transfer is %+v, want it open and unclaimed", states)
-		}
-	}
-
-	status, claimed := request(t, http.MethodPost, srv.URL+"/api/v1/transfers/claim", "", map[string]any{"nameplate": code.Nameplate})
-	if status != http.StatusOK || claimed["transfer_id"] != id {
-		t.Errorf("an older receiver's claim after the refusal: status %d, %v", status, claimed)
-	}
-	// A version 1 transfer is handed out as it always was.
-	for _, member := range []string{"version", "ek"} {
-		if _, has := claimed[member]; has {
-			t.Errorf("a version 1 transfer was handed out with %q: %v", member, claimed)
-		}
-	}
-}
-
-// The other way round the receiver is behind: it is told to update, and the
-// code it could not use still works for one that is not.
+// A receiver that is behind is told to update, and the code it could not
+// use still works for one that is not.
 func TestAnOlderReceiverIsToldToUpdateAndTheCodeStillWorks(t *testing.T) {
 	srv := newRelayServer(t)
 	code, sent := sendInBackground(context.Background(), t, srv, transferLink)
@@ -142,46 +107,8 @@ func TestAnOlderReceiverIsToldToUpdateAndTheCodeStillWorks(t *testing.T) {
 	}
 }
 
-// A transfer that is taken is taken, whatever its second claimant speaks:
-// who is behind is said only about a transfer that is still to be had.
-func TestAClaimedTransferIsTakenInEveryVersion(t *testing.T) {
-	srv := newRelayServer(t)
-	c, ctx := clientFor(srv), context.Background()
-
-	id := b64(randomBytes(t, transfer.SIDSize))
-	opened, err := c.OpenTransfer(ctx, id, randomBytes(t, 32), randomBytes(t, transfer.EncapsulationKeySize))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = c.CloseTransfer(context.Background(), id, opened.SenderToken, "cancelled") })
-	if _, err := c.ClaimTransfer(ctx, opened.Nameplate); err != nil {
-		t.Fatal(err)
-	}
-	status, answer := request(t, http.MethodPost, srv.URL+"/api/v1/transfers/claim", "", map[string]any{"nameplate": opened.Nameplate})
-	if status != http.StatusConflict || reason(answer) != "" {
-		t.Errorf("an older receiver's claim of a taken version 2 transfer: status %d, %v; want a plain 409", status, answer)
-	}
-
-	// And an older sender's transfer that one like it has taken.
-	oldID := b64(randomBytes(t, transfer.SIDSize))
-	status, old := request(t, http.MethodPost, srv.URL+"/api/v1/transfers", "", map[string]any{"transfer_id": oldID, "offer": b64(randomBytes(t, 32))})
-	if status != http.StatusCreated {
-		t.Fatalf("a version 1 transfer: status %d, %v", status, old)
-	}
-	oldSender, _ := old["sender_token"].(string)
-	t.Cleanup(func() { request(t, http.MethodDelete, srv.URL+"/api/v1/transfers/"+oldID, oldSender, nil) })
-	if status, claimed := request(t, http.MethodPost, srv.URL+"/api/v1/transfers/claim", "", map[string]any{"nameplate": old["nameplate"]}); status != http.StatusOK {
-		t.Fatalf("claim of the version 1 transfer: status %d, %v", status, claimed)
-	}
-	nameplate, _ := old["nameplate"].(float64)
-	code := transfer.Code{Nameplate: int(nameplate), Words: [2]string{"acid", "rocket"}}
-	if _, err := share.ReceiveWithCode(ctx, c, code); !errors.Is(err, share.ErrTransferClaimed) {
-		t.Errorf("receive of a taken version 1 transfer = %v, want ErrTransferClaimed", err)
-	}
-}
-
-// The relay refuses what does not fit the version: a version 2 offer has
-// its encapsulation key and a version 1 offer none.
+// The relay refuses a version 2 offer without its encapsulation key, and a
+// version nobody speaks, plainly: neither is a matter of updating.
 func TestTheRelayTakesAnEncapsulationKeyExactlyInVersion2(t *testing.T) {
 	srv := newRelayServer(t)
 	key := b64(randomBytes(t, transfer.EncapsulationKeySize))
@@ -189,8 +116,6 @@ func TestTheRelayTakesAnEncapsulationKeyExactlyInVersion2(t *testing.T) {
 		"version 2 without a key":        {"version": 2},
 		"version 2 with a key too short": {"version": 2, "ek": b64(randomBytes(t, transfer.EncapsulationKeySize-1))},
 		"version 2 with a ciphertext":    {"version": 2, "ek": b64(randomBytes(t, transfer.KEMCiphertextSize))},
-		"version 1 with a key":           {"version": 1, "ek": key},
-		"no version with a key":          {"ek": key},
 		"version 3":                      {"version": 3, "ek": key},
 		"a version that is not a number": {"version": "2", "ek": key},
 	} {
@@ -210,8 +135,8 @@ func TestTheRelayTakesAnEncapsulationKeyExactlyInVersion2(t *testing.T) {
 	}
 }
 
-// A version 2 answer has its ciphertext and a version 1 answer none, and a
-// refused answer is not the one answer a transfer takes.
+// A version 2 answer has its ciphertext, and a refused answer is not the
+// one answer a transfer takes.
 func TestTheRelayTakesACiphertextExactlyInVersion2(t *testing.T) {
 	srv := newRelayServer(t)
 	c := clientFor(srv)
@@ -264,29 +189,6 @@ func TestTheRelayTakesACiphertextExactlyInVersion2(t *testing.T) {
 		t.Errorf("the sender reads %+v, %v; want the answer as it was posted", got, err)
 	}
 
-	// A version 1 transfer, opened and claimed as the released clients do.
-	oldID := b64(randomBytes(t, transfer.SIDSize))
-	status, old := request(t, http.MethodPost, srv.URL+"/api/v1/transfers", "", map[string]any{"transfer_id": oldID, "offer": b64(randomBytes(t, 32))})
-	if status != http.StatusCreated {
-		t.Fatalf("a version 1 transfer: status %d, %v", status, old)
-	}
-	oldSender, _ := old["sender_token"].(string)
-	t.Cleanup(func() { request(t, http.MethodDelete, srv.URL+"/api/v1/transfers/"+oldID, oldSender, nil) })
-	status, oldClaim := request(t, http.MethodPost, srv.URL+"/api/v1/transfers/claim", "", map[string]any{"nameplate": old["nameplate"]})
-	if status != http.StatusOK {
-		t.Fatalf("claim of the version 1 transfer: status %d, %v", status, oldClaim)
-	}
-	oldReceiver, _ := oldClaim["receiver_token"].(string)
-	if status := answerTo(oldID, oldReceiver, answer(randomBytes(t, transfer.KEMCiphertextSize))); status != http.StatusBadRequest {
-		t.Errorf("version 1 answer with a ciphertext: status %d, want 400", status)
-	}
-	if status := answerTo(oldID, oldReceiver, answer(nil)); status != http.StatusNoContent {
-		t.Errorf("version 1 answer: status %d, want 204", status)
-	}
-	status, read := request(t, http.MethodGet, srv.URL+"/api/v1/transfers/"+oldID+"/answer", oldSender, nil)
-	if _, has := read["ct"]; status != http.StatusOK || has || len(read) != 2 {
-		t.Errorf("the version 1 answer as its sender reads it: status %d, %v; want share and confirmation alone", status, read)
-	}
 }
 
 // canned is what a stub relay answers a route with.

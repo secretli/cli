@@ -29,12 +29,12 @@ const (
 // delivery ends the transfer as done, a written leg is handed out even after
 // the transfer closed, and a closed transfer answers 410 with its reason.
 //
-// Like the server it carries two versions of the hand-over, of which the
-// CLI speaks the second. A transfer is of its sender's version: a request
-// that names none speaks version 1, and version 2 adds an encapsulation key
-// to the offer and a ciphertext to the answer. A receiver gets only a
-// transfer of the version it speaks; the other one is refused with the
-// reason for it, and stays unclaimed.
+// Like the server it carries version 2 of the hand-over alone, whose offer
+// has an encapsulation key and whose answer a ciphertext. Opening or
+// claiming a transfer without naming version 2 is refused with the reason
+// client_too_old, before anything else is looked at: a request that names
+// no version is from a client of version 1. A version nobody speaks is
+// refused plainly.
 type relay struct {
 	mu        sync.Mutex
 	changed   chan struct{}
@@ -46,7 +46,6 @@ type transferState struct {
 	nameplate     int
 	senderToken   string
 	receiverToken string
-	version       int
 	offer         []byte
 	offerEK       []byte
 	answer        *answerLeg
@@ -111,13 +110,21 @@ func decodeLeg(s string, size int) ([]byte, bool) {
 	return b, err == nil && len(b) == size
 }
 
-// requestedVersion is the version a request speaks: the one it names, or
-// version 1, which is from before requests named one.
-func requestedVersion(named *int) (int, bool) {
-	if named == nil {
-		return 1, true
+// refusedVersion answers a request that does not name version 2 and
+// reports whether it did. One that names none or version 1 is from a client
+// that has to update, and is told so with the server's words and reason.
+func refusedVersion(w http.ResponseWriter, named *int) bool {
+	switch {
+	case named != nil && *named == 2:
+		return false
+	case named == nil || *named == 1:
+		writeError(w, http.StatusBadRequest,
+			"this version of secretli is too old to hand over links with a code: update it, then try again",
+			map[string]any{"reason": "client_too_old"})
+	default:
+		writeError(w, http.StatusBadRequest, "version must be 2", nil)
 	}
-	return *named, *named == 1 || *named == 2
+	return true
 }
 
 func (rl *relay) open(w http.ResponseWriter, r *http.Request) {
@@ -131,9 +138,7 @@ func (rl *relay) open(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body", nil)
 		return
 	}
-	version, versionOK := requestedVersion(req.Version)
-	if !versionOK {
-		writeError(w, http.StatusBadRequest, "version must be 1 or 2", nil)
+	if refusedVersion(w, req.Version) {
 		return
 	}
 	offer, ok := decodeLeg(req.Offer, shareBytes)
@@ -141,15 +146,9 @@ func (rl *relay) open(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "transfer_id and offer must be 32 bytes of unpadded base64url", nil)
 		return
 	}
-	var offerEK []byte
-	switch {
-	case version == 2:
-		if offerEK, ok = decodeLeg(req.EK, encapsulationKeyBytes); !ok {
-			writeError(w, http.StatusBadRequest, "ek must be 1184 bytes of unpadded base64url", nil)
-			return
-		}
-	case req.EK != "":
-		writeError(w, http.StatusBadRequest, "ek belongs to version 2", nil)
+	offerEK, ok := decodeLeg(req.EK, encapsulationKeyBytes)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "ek must be 1184 bytes of unpadded base64url", nil)
 		return
 	}
 	rl.mu.Lock()
@@ -174,7 +173,7 @@ func (rl *relay) open(w http.ResponseWriter, r *http.Request) {
 	}
 	t := &transferState{
 		id: req.TransferID, nameplate: nameplate, senderToken: randomToken(),
-		version: version, offer: offer, offerEK: offerEK, expires: time.Now().Add(10 * time.Minute),
+		offer: offer, offerEK: offerEK, expires: time.Now().Add(10 * time.Minute),
 	}
 	rl.transfers[t.id] = t
 	writeJSON(w, http.StatusCreated, map[string]any{
@@ -191,9 +190,7 @@ func (rl *relay) claim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid nameplate", nil)
 		return
 	}
-	version, ok := requestedVersion(req.Version)
-	if !ok {
-		writeError(w, http.StatusBadRequest, "version must be 1 or 2", nil)
+	if refusedVersion(w, req.Version) {
 		return
 	}
 	rl.mu.Lock()
@@ -206,41 +203,15 @@ func (rl *relay) claim(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusConflict, "transfer already claimed", nil)
 			return
 		}
-		if t.version != version {
-			// Refused and not taken: the code still works for a receiver of
-			// the transfer's version.
-			writeVersionRefused(w, version, t.version)
-			return
-		}
 		t.receiverToken = randomToken()
-		answer := map[string]any{
-			"transfer_id": t.id, "receiver_token": t.receiverToken,
-			"offer": base64.RawURLEncoding.EncodeToString(t.offer), "expires_at": t.expires.UTC().Format(time.RFC3339),
-		}
-		// Version 1 is answered as it always was.
-		if t.version == 2 {
-			answer["version"] = t.version
-			answer["ek"] = base64.RawURLEncoding.EncodeToString(t.offerEK)
-		}
-		writeJSON(w, http.StatusOK, answer)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"transfer_id": t.id, "receiver_token": t.receiverToken, "version": 2,
+			"offer": base64.RawURLEncoding.EncodeToString(t.offer), "ek": base64.RawURLEncoding.EncodeToString(t.offerEK),
+			"expires_at": t.expires.UTC().Format(time.RFC3339),
+		})
 		return
 	}
 	writeError(w, http.StatusNotFound, "no active transfer with this nameplate", nil)
-}
-
-// writeVersionRefused answers a claim for a transfer of another version than
-// the claimant's with the server's words and its reason: which side has to
-// update.
-func writeVersionRefused(w http.ResponseWriter, claimant, transfer int) {
-	if claimant < transfer {
-		writeError(w, http.StatusBadRequest,
-			"this version of secretli is too old to hand over links with a code: update it, then try again",
-			map[string]any{"reason": "client_too_old"})
-		return
-	}
-	writeError(w, http.StatusBadRequest,
-		"the other device runs an outdated secretli: ask them to update and send a new code",
-		map[string]any{"reason": "peer_too_old"})
 }
 
 // auth finds the transfer and checks the bearer token for one side
@@ -290,17 +261,9 @@ func (rl *relay) postAnswer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer rl.mu.Unlock()
-	// A ciphertext belongs to a version 2 answer, and to no other.
-	var ciphertext []byte
-	switch {
-	case t.version == 2:
-		var ok bool
-		if ciphertext, ok = decodeLeg(req.CT, ciphertextBytes); !ok {
-			writeError(w, http.StatusBadRequest, "ct must be 1088 bytes of unpadded base64url", nil)
-			return
-		}
-	case req.CT != "":
-		writeError(w, http.StatusBadRequest, "ct belongs to a version 2 transfer", nil)
+	ciphertext, ok := decodeLeg(req.CT, ciphertextBytes)
+	if !ok {
+		writeError(w, http.StatusBadRequest, "ct must be 1088 bytes of unpadded base64url", nil)
 		return
 	}
 	switch {
@@ -359,14 +322,11 @@ func (rl *relay) awaitAnswer(w http.ResponseWriter, r *http.Request) {
 		if t.answer == nil {
 			return nil, false
 		}
-		answer := map[string]string{
+		return map[string]string{
 			"share":        base64.RawURLEncoding.EncodeToString(t.answer.share),
+			"ct":           base64.RawURLEncoding.EncodeToString(t.answer.ciphertext),
 			"confirmation": base64.RawURLEncoding.EncodeToString(t.answer.confirmation),
-		}
-		if t.version == 2 {
-			answer["ct"] = base64.RawURLEncoding.EncodeToString(t.answer.ciphertext)
-		}
-		return answer, true
+		}, true
 	})
 }
 
