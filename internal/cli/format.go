@@ -42,7 +42,17 @@ func formatBy(t, now time.Time) string {
 	return strings.TrimPrefix(moment, "on ")
 }
 
-// formatAgo says how long ago something happened.
+// formatSent says how long ago a secret was sent, from the time the server
+// keeps: the minute it was made in, cut to its start. Its age lies between
+// now and the end of that minute and now and its start; it is counted from
+// the end, so that a secret is never said to be older than it is. One made
+// at 10:00:57 and opened at 10:01:01 was sent just now, not a minute ago.
+func formatSent(createdAt, now time.Time) string {
+	return formatAgo(createdAt.Add(time.Minute), now)
+}
+
+// formatAgo says how long ago something happened; a moment still to come
+// is just now.
 func formatAgo(t, now time.Time) string {
 	d := now.Sub(t)
 	switch {
@@ -90,7 +100,7 @@ func describeInfo(info *share.Info, owner bool, now time.Time) string {
 	if info.PasswordProtected {
 		what += " with a password"
 	}
-	s := fmt.Sprintf("%s, sent %s, expires %s.", what, formatAgo(info.CreatedAt, now), formatMoment(info.ExpiresAt, now))
+	s := fmt.Sprintf("%s, sent %s, expires %s.", what, formatSent(info.CreatedAt, now), formatMoment(info.ExpiresAt, now))
 	if owner && info.Reusable {
 		if info.Opened {
 			s += " It has been opened."
