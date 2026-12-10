@@ -377,6 +377,30 @@ func TestFormatting(t *testing.T) {
 	}
 }
 
+// The server keeps the minute a secret was made in, cut to its start, so a
+// secret made a moment ago can carry a minute that began almost a minute
+// before. It is still sent just now, and an older one is never said to be
+// older than it is.
+func TestSentCountsFromTheEndOfTheKeptMinute(t *testing.T) {
+	minute := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		now  time.Time
+		want string
+	}{
+		{minute.Add(time.Second), "just now"},
+		{minute.Add(61 * time.Second), "just now"}, // made at 10:00:57 at the latest
+		{minute.Add(119 * time.Second), "just now"},
+		{minute.Add(2 * time.Minute), "1 minute ago"},
+		{minute.Add(4*time.Minute + 30*time.Second), "3 minutes ago"},
+		{minute.Add(61 * time.Minute), "1 hour ago"},
+		{minute.Add(-time.Minute), "just now"}, // a clock behind the server's
+	} {
+		if got := formatSent(minute, tc.now); got != tc.want {
+			t.Errorf("sent at %s, read at %s: %q, want %q", minute.Format("15:04:05"), tc.now.Format("15:04:05"), got, tc.want)
+		}
+	}
+}
+
 // A link has to open, so share and receive refuse http to another machine
 // before anything is read, uploaded or claimed (FORMAT.md section 3).
 func TestHTTPIsOnlyForThisMachine(t *testing.T) {
