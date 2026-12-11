@@ -90,7 +90,7 @@ func TestShareOpenStatusDeleteFromThePipe(t *testing.T) {
 		t.Errorf("stderr = %q", stderr)
 	}
 	ownerLink := ""
-	for _, line := range strings.Split(stderr, "\n") {
+	for line := range strings.SplitSeq(stderr, "\n") {
 		if strings.HasPrefix(line, srv.URL) {
 			ownerLink = line
 		}

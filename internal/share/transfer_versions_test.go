@@ -120,9 +120,7 @@ func TestTheRelayTakesAnEncapsulationKeyExactlyInVersion2(t *testing.T) {
 		"a version that is not a number": {"version": "2", "ek": key},
 	} {
 		offer := map[string]any{"transfer_id": b64(randomBytes(t, transfer.SIDSize)), "offer": b64(randomBytes(t, 32))}
-		for k, v := range extra {
-			offer[k] = v
-		}
+		maps.Copy(offer, extra)
 		if status, answer := request(t, http.MethodPost, srv.URL+"/api/v1/transfers", "", offer); status != http.StatusBadRequest || reason(answer) != "" {
 			t.Errorf("%s: status %d, %v; want a plain 400", what, status, answer)
 		}

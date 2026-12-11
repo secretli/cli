@@ -306,8 +306,7 @@ func TestOneTimeSecretOpenedByItsOwnerIsGoneForBothLinks(t *testing.T) {
 	// The owner link finds nothing, the same as the recipient link.
 	for name, l := range map[string]share.Link{"owner link": result.Link, "recipient link": result.Link.Recipient()} {
 		_, err = share.Inspect(ctx, c, l)
-		var notFound *share.NotFoundError
-		if !errors.As(err, &notFound) {
+		if _, ok := errors.AsType[*share.NotFoundError](err); !ok {
 			t.Errorf("%s after the owner opened it: err = %v, want a NotFoundError", name, err)
 		}
 	}

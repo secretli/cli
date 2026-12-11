@@ -196,8 +196,7 @@ func (e *env) emitJSON(v any) error {
 
 // report prints an error and picks its exit code.
 func (e *env) report(err error) int {
-	var silent *exitWith
-	if errors.As(err, &silent) {
+	if silent, ok := errors.AsType[*exitWith](err); ok {
 		// The command printed its result already; only the code is left.
 		return silent.code
 	}
@@ -214,8 +213,7 @@ func (e *env) report(err error) int {
 }
 
 func exitCode(err error) int {
-	var run *runError
-	if !errors.As(err, &run) {
+	if _, ok := errors.AsType[*runError](err); !ok {
 		return ExitUsage
 	}
 	var notFound *share.NotFoundError

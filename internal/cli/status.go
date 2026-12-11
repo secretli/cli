@@ -55,8 +55,7 @@ func (e *env) status(ctx context.Context, args []string, fromClipboard bool) err
 	// An opened, deleted or expired secret and a link to nothing all get a
 	// 404, so there is nothing to tell but that it is gone. Scripts still get
 	// the state they branch on.
-	var notFound *share.NotFoundError
-	if errors.As(err, &notFound) {
+	if _, ok := errors.AsType[*share.NotFoundError](err); ok {
 		if e.json {
 			if err := e.emitJSON(map[string]any{"state": "gone"}); err != nil {
 				return err

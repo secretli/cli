@@ -59,7 +59,7 @@ func shareText(t *testing.T, server, text string, extra ...string) (string, stri
 		t.Fatalf("share: exit %d, %q", code, stderr)
 	}
 	owner := ""
-	for _, line := range strings.Split(stderr, "\n") {
+	for line := range strings.SplitSeq(stderr, "\n") {
 		if strings.Contains(line, "/s#") && strings.Contains(line, "!") {
 			owner = line
 		}
