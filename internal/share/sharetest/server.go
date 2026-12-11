@@ -264,7 +264,7 @@ func (s *Server) abortUpload(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		delete(s.uploads, r.PathValue("sid"))
 		s.mu.Unlock()
-		w.WriteHeader(204)
+		w.WriteHeader(http.StatusNoContent)
 	}
 }
 
@@ -334,12 +334,12 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
 	}
 	var start, end int64
 	if _, err := fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &start, &end); err != nil || start < 0 || end >= int64(len(sec.blob)) || end < start {
-		w.WriteHeader(416)
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(sec.blob)))
-	w.WriteHeader(206)
+	w.WriteHeader(http.StatusPartialContent)
 	_, _ = w.Write(sec.blob[start : end+1])
 }
 
@@ -357,5 +357,5 @@ func (s *Server) deleteSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	delete(s.secrets, id)
-	w.WriteHeader(204)
+	w.WriteHeader(http.StatusNoContent)
 }

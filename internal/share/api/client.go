@@ -28,8 +28,8 @@ const (
 	maxRetryAfter        = 30 * time.Second
 
 	headerMetadataToken = "X-Metadata-Token" //nolint:gosec // header names, not credentials
-	headerBlobToken     = "X-Blob-Token"     //nolint:gosec
-	headerDeletionToken = "X-Deletion-Token" //nolint:gosec
+	headerBlobToken     = "X-Blob-Token"     //nolint:gosec // a header name, not a credential
+	headerDeletionToken = "X-Deletion-Token" //nolint:gosec // a header name, not a credential
 	headerRequestID     = "X-Request-ID"
 	headerPartOffset    = "X-Part-Offset"
 	headerPartSize      = "X-Part-Size"

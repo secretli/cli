@@ -18,7 +18,7 @@ func answering(t *testing.T, answer string) *bytes.Buffer {
 	}
 	asked := &bytes.Buffer{}
 	openTTY = func() (*terminal, error) {
-		in, err := os.Open(path) //nolint:gosec // the test's own file
+		in, err := os.Open(path)
 		if err != nil {
 			return nil, err
 		}
@@ -38,7 +38,7 @@ func answeringInTurn(t *testing.T, answers ...string) *bytes.Buffer {
 	if err := os.WriteFile(path, []byte(strings.Join(answers, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	in, err := os.Open(path) //nolint:gosec // the test's own file
+	in, err := os.Open(path)
 	if err != nil {
 		t.Fatal(err)
 	}

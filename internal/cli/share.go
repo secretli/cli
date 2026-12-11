@@ -19,15 +19,15 @@ import (
 )
 
 type shareOptions struct {
-	text          string
-	name          string
-	expires       string
-	passwordFile  string
-	reusable      bool
-	password      bool
-	qr            bool
-	clipboard     bool
-	code          bool
+	text         string
+	name         string
+	expires      string
+	passwordFile string
+	reusable     bool
+	password     bool
+	qr           bool
+	clipboard    bool
+	code         bool
 }
 
 func newShareCmd(e *env) *cobra.Command {
