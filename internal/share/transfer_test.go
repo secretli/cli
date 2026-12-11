@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
+	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,4 +219,35 @@ func mustOrigin(t *testing.T, server string) string {
 		t.Fatal(err)
 	}
 	return origin
+}
+
+// The sender keeps its own deadline: a relay that says the transfer lives an
+// hour and never answers does not keep it waiting past it. It then ends as
+// an expired transfer, lets the transfer go, and the code was announced
+// with the sender's deadline, not the relay's.
+func TestASenderStopsAtItsOwnDeadline(t *testing.T) {
+	defer share.SetSenderWait(300 * time.Millisecond)()
+	stub := newStubRelay(t, map[string]canned{
+		"POST /api/v1/transfers": {http.StatusCreated, fmt.Sprintf(`{"nameplate":7,"sender_token":%q,"expires_at":%q}`,
+			b64(randomBytes(t, 32)), time.Now().Add(time.Hour).UTC().Format(time.RFC3339))},
+	})
+
+	started := time.Now()
+	var announced time.Time
+	err := share.SendWithCode(context.Background(), api.New(stub.URL), transferLink, func(_ transfer.Code, expiresAt time.Time) { announced = expiresAt })
+	took := time.Since(started)
+
+	if ended, ok := errors.AsType[*transfer.EndedError](err); !ok || ended.Reason != "expired" {
+		t.Fatalf("send = %v, want an expired transfer", err)
+	}
+	if took > 5*time.Second {
+		t.Errorf("send gave up after %s, want about its own deadline of 300ms", took)
+	}
+	if announced.After(started.Add(time.Second)) {
+		t.Errorf("the code was announced as good until %s, want the sender's own deadline", announced.Format(time.RFC3339Nano))
+	}
+	asked := stub.requests()
+	if last := asked[len(asked)-1]; !strings.HasPrefix(last, "DELETE ") || !strings.HasSuffix(last, "?reason=cancelled") {
+		t.Errorf("the relay was asked last %q, want the transfer closed as cancelled", last)
+	}
 }

@@ -63,12 +63,22 @@ func Origin(server string) (string, error) {
 	return l.Origin, nil
 }
 
+// senderWait is how long a sender waits for the receiver, by its own clock
+// from just before it opens the transfer: a transfer's ten minutes. The
+// relay says when a transfer expires, but a relay that does not keep to it,
+// or whoever answers in its place, could keep the sender waiting longer;
+// with a break of the curve, every minute of that is time to search the
+// codes (FORMAT.md section 11.4). So the sender stops at its own deadline,
+// whatever the relay says. A variable, so that the tests can shorten it.
+var senderWait = 10 * time.Minute
+
 // SendWithCode opens a transfer for the link at the client's server and
 // tells ready the code to show, then waits until the receiver typed the
 // same code and hands the link over. A wrong code returns
-// transfer.ErrCodeMismatch; a transfer that expired or that the other side
-// stopped returns a *transfer.EndedError. Any other failure, an
-// interruption included, ends the transfer so the other side stops waiting.
+// transfer.ErrCodeMismatch; a transfer that expired, by the relay's word or
+// at the sender's own deadline, or that the other side stopped returns a
+// *transfer.EndedError. Any other failure, an interruption included, ends
+// the transfer so the other side stops waiting.
 func SendWithCode(ctx context.Context, c *api.Client, link string, ready func(code transfer.Code, expiresAt time.Time)) error {
 	if len(link) > transfer.MaxLinkSize {
 		return transfer.ErrLinkTooLong
@@ -91,6 +101,7 @@ func SendWithCode(ctx context.Context, c *api.Client, link string, ready func(co
 		return err
 	}
 	transferID := base64.RawURLEncoding.EncodeToString(sid)
+	deadline := time.Now().Add(senderWait)
 	opened, err := c.OpenTransfer(ctx, transferID, offer.Share, offer.EncapsulationKey)
 	if err != nil {
 		// A relay that no longer carries this version says so here. No other
@@ -100,10 +111,21 @@ func SendWithCode(ctx context.Context, c *api.Client, link string, ready func(co
 		}
 		return err
 	}
-	ready(transfer.Code{Nameplate: opened.Nameplate, Words: words}, opened.ExpiresAt)
+	expiresAt := opened.ExpiresAt
+	if deadline.Before(expiresAt) {
+		expiresAt = deadline
+	}
+	ready(transfer.Code{Nameplate: opened.Nameplate, Words: words}, expiresAt)
 
 	relay := senderRelay{relay{c: c, id: transferID, token: opened.SenderToken}}
-	err = transfer.Send(ctx, relay, party, offer, link)
+	waiting, stop := context.WithDeadline(ctx, deadline)
+	defer stop()
+	err = transfer.Send(waiting, relay, party, offer, link)
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		// The sender's own deadline, not an interruption: the code expired.
+		relay.release(ctx)
+		return &transfer.EndedError{Reason: "expired"}
+	}
 	if err != nil && !transferOver(err) {
 		relay.release(ctx)
 	}
