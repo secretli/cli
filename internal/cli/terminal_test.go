@@ -228,7 +228,7 @@ func TestTerminalOpenItNow(t *testing.T) {
 	question := "Open it now? It opens only once; after that the link stops working. [y/N] "
 
 	// No keeps it.
-	c := startAtTerminal(t, "open", link)
+	c := startAtTerminal(t, "receive", link)
 	c.expect("A one-time text secret, sent just now")
 	c.expect(question)
 	c.typ("n\r")
@@ -238,7 +238,7 @@ func TestTerminalOpenItNow(t *testing.T) {
 	}
 
 	// Yes opens it, and only then is it gone.
-	c = startAtTerminal(t, "open", link)
+	c = startAtTerminal(t, "receive", link)
 	c.expect(question)
 	c.typ("y\r")
 	c.expect("only once\r\n")
@@ -256,7 +256,7 @@ func TestTerminalSaveWhich(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")
 	question := "Save which? [Enter = all, or e.g. 2 · 1 3 · 1-2 · *.jpg] "
 
-	c := startAtTerminal(t, "open", link, "--out", out)
+	c := startAtTerminal(t, "receive", link, "--out", out)
 	c.expect("[y/N] ")
 	from := time.Now()
 	c.typ("y\r")
@@ -302,7 +302,7 @@ func TestTerminalPasswordIsNotShown(t *testing.T) {
 	link := srv.URL + "/s#" + strings.TrimSpace(rest)
 
 	// and once when opening.
-	c = startAtTerminal(t, "open", link)
+	c = startAtTerminal(t, "receive", link)
 	c.expect("Password: ")
 	c.typeSecret(password + "\r")
 	shown = c.expect("the vault code")
@@ -321,7 +321,7 @@ func TestTerminalShowsASecretWithoutControlCharacters(t *testing.T) {
 	link, _ := shareText(t, "--server="+srv.URL, "title\x1b]0;PWNED\x07 red\x1b[31m done", "--reusable")
 
 	// --quiet too says that what is shown is not quite the secret.
-	for _, args := range [][]string{{"open", link}, {"open", link, "--quiet"}} {
+	for _, args := range [][]string{{"receive", link}, {"receive", link, "--quiet"}} {
 		c := startAtTerminal(t, args...)
 		c.expect("done")
 		c.expect("The secret holds control characters")
@@ -341,28 +341,27 @@ func TestTerminalLinkAndCodeAreNotShown(t *testing.T) {
 	link, _ := shareText(t, "--server="+srv.URL, "the vault code\n", "--reusable")
 	_, key, _ := strings.Cut(link, "#")
 
-	c := startAtTerminal(t, "open")
-	c.expect("Paste the link (not shown): ")
+	c := startAtTerminal(t, "receive")
+	c.expect("Paste the link or type the code (not shown): ")
 	c.typeSecret(link + "\r")
 	shown := c.expect("the vault code")
 	if code := c.exitCode(); code != 0 {
-		t.Fatalf("open: exit %d; the terminal shows:\n%s", code, c.screen())
+		t.Fatalf("receive the link: exit %d; the terminal shows:\n%s", code, c.screen())
 	}
 	if strings.Contains(shown, key) {
 		t.Errorf("the link shows:\n%s", c.screen())
 	}
 
-	sender := startCLI(t, "", "send", link)
-	transferCode := firstLine(t, sender)
+	sender, transferCode, _ := shareWithCode(t, "the vault code\n", "--server="+srv.URL, "--reusable")
 	c = startAtTerminal(t, "receive", "--server="+srv.URL)
-	c.expect("Code (not shown): ")
+	c.expect("Paste the link or type the code (not shown): ")
 	c.typeSecret(transferCode + "\r")
 	shown = c.expect("the vault code")
 	if code := c.exitCode(); code != 0 {
 		t.Fatalf("receive: exit %d; the terminal shows:\n%s", code, c.screen())
 	}
 	if code := exitOf(t, sender); code != 0 {
-		t.Errorf("send: exit %d, stderr %q", code, sender.stderr())
+		t.Errorf("share: exit %d, stderr %q", code, sender.stderr())
 	}
 	if strings.Contains(shown, transferCode) || strings.Contains(shown, strings.SplitN(transferCode, "-", 3)[1]) {
 		t.Errorf("the code shows:\n%s", c.screen())
@@ -376,7 +375,7 @@ func TestTerminalCtrlC(t *testing.T) {
 
 	t.Run("open it now", func(t *testing.T) {
 		link, _ := shareText(t, "--server="+srv.URL, "only once\n")
-		c := startAtTerminal(t, "open", link)
+		c := startAtTerminal(t, "receive", link)
 		c.expect("[y/N] ")
 		c.typ("\x03")
 		c.expect("secretli: interrupted")
@@ -399,7 +398,7 @@ func TestTerminalCtrlC(t *testing.T) {
 			t.Fatal(err)
 		}
 		link, _ := shareText(t, "--server="+srv.URL, "the vault code", "--reusable", "--password-file", passwordFile)
-		c := startAtTerminal(t, "open", link)
+		c := startAtTerminal(t, "receive", link)
 		c.expect("Password: ")
 		c.typeSecret("corr")
 		c.typ("\x03")
@@ -421,7 +420,7 @@ func TestTerminalColour(t *testing.T) {
 	link, _ := shareLargeFiles(t, "--server="+srv.URL)
 	out := filepath.Join(t.TempDir(), "out")
 
-	c := startAtTerminal(t, "open", link, "--out", out)
+	c := startAtTerminal(t, "receive", link, "--out", out)
 	c.expect("[y/N] ")
 	c.typ("y\r")
 	c.expect("Save which?")
@@ -441,7 +440,7 @@ func TestTerminalColour(t *testing.T) {
 		}
 	}
 
-	c = startAtTerminal(t, "open", link)
+	c = startAtTerminal(t, "receive", link)
 	c.expect("secretli: this secret is gone")
 	if code := c.exitCode(); code != ExitGone || !strings.Contains(c.raw(), "\x1b[31msecretli:\x1b[0m this secret is gone") {
 		t.Errorf("exit %d, the terminal was sent %q", code, c.raw())
@@ -470,7 +469,7 @@ func TestTerminalWithoutColour(t *testing.T) {
 	srv := fakeServer(t)
 	for _, env := range []string{"NO_COLOR=1", "NO_COLOR=", "TERM=dumb"} {
 		link, _ := shareText(t, "--server="+srv.URL, "plain\n")
-		c := startAtTerminalWith(t, terminalSetup{env: []string{env}}, "open", link)
+		c := startAtTerminalWith(t, terminalSetup{env: []string{env}}, "receive", link)
 		c.expect("[y/N] ")
 		c.typ("y\r")
 		c.expect("plain\r\n")
@@ -481,7 +480,7 @@ func TestTerminalWithoutColour(t *testing.T) {
 			t.Errorf("%s: the terminal was sent %q", env, c.raw())
 		}
 
-		c = startAtTerminalWith(t, terminalSetup{env: []string{env}}, "open", link)
+		c = startAtTerminalWith(t, terminalSetup{env: []string{env}}, "receive", link)
 		c.expect("secretli: this secret is gone")
 		if code := c.exitCode(); code != ExitGone || strings.Contains(c.raw(), "\x1b") {
 			t.Errorf("%s: exit %d, the terminal was sent %q", env, code, c.raw())
@@ -509,7 +508,7 @@ func TestTerminalKeepsFilesPlain(t *testing.T) {
 		return string(b)
 	}
 
-	c := startAtTerminalWith(t, terminalSetup{stdout: file("stdout"), stderr: file("stderr")}, "open", link)
+	c := startAtTerminalWith(t, terminalSetup{stdout: file("stdout"), stderr: file("stderr")}, "receive", link)
 	c.expect("[y/N] ")
 	c.typ("y\r")
 	if code := c.exitCode(); code != 0 {
@@ -525,7 +524,7 @@ func TestTerminalKeepsFilesPlain(t *testing.T) {
 		t.Errorf("stderr %q", got)
 	}
 
-	c = startAtTerminalWith(t, terminalSetup{stdout: file("stdout2"), stderr: file("stderr2")}, "open", link)
+	c = startAtTerminalWith(t, terminalSetup{stdout: file("stdout2"), stderr: file("stderr2")}, "receive", link)
 	if code := c.exitCode(); code != ExitGone {
 		t.Errorf("exit %d", code)
 	}
@@ -560,7 +559,7 @@ func TestTerminalCtrlCDuringADownload(t *testing.T) {
 		t.Fatalf("share: exit %d, %q", code, stderr)
 	}
 
-	c := startAtTerminal(t, "open", strings.TrimSpace(stdout), "--out", filepath.Join(dir, "out"))
+	c := startAtTerminal(t, "receive", strings.TrimSpace(stdout), "--out", filepath.Join(dir, "out"))
 	c.expect("Downloading and decrypting… ")
 	c.typ("\x03")
 	c.expect("secretli: interrupted")
@@ -648,7 +647,7 @@ func TestTerminalClipboard(t *testing.T) {
 	if !strings.Contains(link, "/s#") || strings.Contains(a.screen(), link+"\r\n") {
 		t.Errorf("clipboard %q; the terminal shows:\n%s", link, a.screen())
 	}
-	o := at(clipA, "open", "-c")
+	o := at(clipA, "receive", "-c")
 	o.expect("[y/N] ")
 	o.typ("y\r")
 	o.expect("Copied the secret to the clipboard")
@@ -664,7 +663,7 @@ func TestTerminalClipboard(t *testing.T) {
 
 	// A clipboard without a link: refused, and what it holds isn't shown.
 	write(clipA, "s3cret-not-a-link")
-	for _, args := range [][]string{{"open", "-c"}, {"status", "-c"}, {"delete", "-c"}, {"send", "-c"}} {
+	for _, args := range [][]string{{"receive", "-c"}, {"status", "-c"}, {"delete", "-c"}} {
 		c := at(clipA, args...)
 		c.expect("the clipboard holds no Secretli link")
 		if code := c.exitCode(); code != ExitError {
@@ -672,9 +671,6 @@ func TestTerminalClipboard(t *testing.T) {
 		}
 		if strings.Contains(c.screen(), "s3cret") {
 			t.Errorf("%v shows the clipboard:\n%s", args, c.screen())
-		}
-		if args[0] == "send" && !strings.Contains(c.screen(), "secretli share -c --code") {
-			t.Errorf("send gives no hint:\n%s", c.screen())
 		}
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -38,14 +40,15 @@ func TestReceiveSaysThatTheSenderIsOutOfDate(t *testing.T) {
 }
 
 // A relay that has moved on to a later version of the hand-over says so in
-// the details of a 400. send and receive then say what to do in their own
-// words, not the relay's.
-func TestSendAndReceiveSayThatThisSecretliIsTooOld(t *testing.T) {
-	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+// the details of a 400. receive and share --code then say what to do in
+// their own words, not the relay's.
+func TestShareAndReceiveSayThatThisSecretliIsTooOld(t *testing.T) {
+	tooOld := func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = io.WriteString(w, `{"error":"the relay's own words","details":{"reason":"client_too_old"}}`)
-	}))
+	}
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { tooOld(w) }))
 	t.Cleanup(relay.Close)
 
 	stdout, stderr, exit := runCLI(t, "", "receive", "7-acid-rocket", "--server="+relay.URL, "--yes")
@@ -54,10 +57,24 @@ func TestSendAndReceiveSayThatThisSecretliIsTooOld(t *testing.T) {
 		t.Errorf("receive: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 	}
 
-	// No code is shown for a transfer the relay did not open.
-	stdout, stderr, exit = runCLI(t, "", "send", relay.URL+"/s#"+strings.Repeat("A", 43))
-	want = "secretli: this secretli is too old to send with a code; update it (with Homebrew: brew upgrade secretli) and run send again\n"
-	if exit != ExitError || stdout != "" || stderr != want {
-		t.Errorf("send: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
+	// share --code uploads as usual, then the relay refuses the transfer;
+	// no code is shown for a transfer the relay did not open.
+	target, err := url.Parse(fakeServer(t).URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httputil.NewSingleHostReverseProxy(target)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/transfers") {
+			tooOld(w)
+			return
+		}
+		upstream.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	stdout, stderr, exit = runCLI(t, "a secret\n", "share", "--code", "--server="+server.URL)
+	want = "secretli: this secretli is too old to send with a code; update it (with Homebrew: brew upgrade secretli) and share it again\n"
+	if exit != ExitError || stdout != "" || !strings.HasSuffix(stderr, want) {
+		t.Errorf("share --code: exit %d, stdout %q, stderr %q", exit, stdout, stderr)
 	}
 }

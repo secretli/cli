@@ -31,58 +31,7 @@ type openOptions struct {
 // errNotOpened is a one-time secret the person chose not to open yet.
 var errNotOpened = errors.New("not opened")
 
-func newOpenCmd(e *env) *cobra.Command {
-	var o openOptions
-	cmd := &cobra.Command{
-		Use:   "open [link]",
-		Short: "Open a secret: text to stdout, files to disk",
-		Long: `Opens a link. Text is written to stdout exactly as it was shared; files are
-saved to the current directory, or to --out, and never overwrite anything
-unless --force is given. At a terminal, control characters in the text, which
-could steer the terminal, are shown as a replacement character, and you are
-told; --clipboard, or stdout to a file or pipe, gives the exact text.
-
-Of a secret with several files, at a terminal, the files are listed and you
-are asked which to save: Enter saves them all, and numbers, ranges and
-names or patterns pick some, as in 2, 1 3, 1-2 or *.jpg. --stdout asks for
-the one to write. With --yes or --json, or where there is no terminal to
-ask on, nothing is asked: every file is saved, and --stdout needs a secret
-of a single file.
-
---clipboard uses the clipboard instead of the terminal: without an argument
-or a pipe, the link is taken from it instead of asked for, and text goes to
-it instead of the terminal, without its final line break, so it never shows
-in the terminal or its scrollback. The clipboard is cleared 45 seconds
-later, unless something else was copied by then. Files are saved as usual,
-and --json still prints the text.
-
-Opening a one-time secret is what uses it up, so the link is described first
-and you are asked before it is opened. --yes opens it without asking, and is
-needed where there is no terminal to ask on. Reusable secrets open right away.
-Without an argument the link is read from stdin, or asked for at a terminal
-without showing it, which keeps it out of your shell history and the
-scrollback.`,
-		Example: `  secretli open 'https://secretli.app/s#…'
-  secretli open 'https://secretli.app/s#…' --out ./received
-  secretli open 'https://secretli.app/s#…' --stdout > backup.tgz
-  secretli open -c                        the link from the clipboard, the text back on it
-  pbpaste | secretli open`,
-		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: cobra.NoFileCompletions,
-		RunE: run(func(cmd *cobra.Command, args []string) error {
-			err := e.open(cmd.Context(), o, args)
-			if errors.Is(err, errNotOpened) {
-				e.note("Not opened; the link still works.\n")
-				return &exitWith{code: ExitError}
-			}
-			return err
-		}),
-	}
-	addOpenFlags(cmd, &o)
-	return cmd
-}
-
-// addOpenFlags adds what opening a secret takes; receive opens one too.
+// addOpenFlags adds what opening a secret takes.
 func addOpenFlags(cmd *cobra.Command, o *openOptions) {
 	f := cmd.Flags()
 	f.StringVarP(&o.out, "out", "o", ".", "the directory files are saved to")
@@ -91,7 +40,7 @@ func addOpenFlags(cmd *cobra.Command, o *openOptions) {
 	f.BoolVarP(&o.password, "password", "p", false, "the secret has a password (asked for, or SECRETLI_PASSWORD)")
 	f.StringVar(&o.passwordFile, "password-file", "", "read the password from the first line of this file")
 	f.BoolVarP(&o.yes, "yes", "y", false, "open a one-time secret without asking; needed when not at a terminal")
-	f.BoolVarP(&o.clipboard, "clipboard", "c", false, "the clipboard instead of the terminal: the link from it, the text to it")
+	f.BoolVarP(&o.clipboard, "clipboard", "c", false, "the clipboard instead of the terminal: the link from it, the text (or with --link the link) to it")
 	_ = cmd.MarkFlagDirname("out")
 }
 
@@ -105,17 +54,6 @@ func checkClipboard(on bool) error {
 		return fmt.Errorf("--clipboard: %w", err)
 	}
 	return nil
-}
-
-func (e *env) open(ctx context.Context, o openOptions, args []string) error {
-	if err := checkClipboard(o.clipboard); err != nil {
-		return err
-	}
-	link, err := e.linkArg(ctx, args, o.clipboard)
-	if err != nil {
-		return err
-	}
-	return e.openLink(ctx, o, link)
 }
 
 // openLink describes the secret behind a link, then opens it.
@@ -207,24 +145,13 @@ func (e *env) linkArg(ctx context.Context, args []string, fromClipboard bool) (s
 	case len(args) == 1:
 		raw = args[0]
 	case !e.stdinTTY:
-		line, err := interruptible(ctx, func() (string, error) { return bufio.NewReader(e.stdin).ReadString('\n') })
-		if ctx.Err() != nil {
-			return share.Link{}, ctx.Err()
-		}
-		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
-			return share.Link{}, errors.New("no link given, and nothing on stdin")
+		line, err := e.stdinLine(ctx, "no link given, and nothing on stdin")
+		if err != nil {
+			return share.Link{}, err
 		}
 		raw = line
 	case fromClipboard:
-		text, err := clipboard.Paste()
-		if err != nil {
-			return share.Link{}, fmt.Errorf("--clipboard: %w", err)
-		}
-		link, err := share.ParseLink(strings.TrimSpace(text))
-		if err != nil {
-			return share.Link{}, errNoLinkOnClipboard
-		}
-		return link, nil
+		return linkFromClipboard()
 	default:
 		t, err := e.terminal()
 		if err != nil {
@@ -237,9 +164,39 @@ func (e *env) linkArg(ctx context.Context, args []string, fromClipboard bool) (s
 			return share.Link{}, err
 		}
 	}
+	return parseLink(raw)
+}
+
+func parseLink(raw string) (share.Link, error) {
 	link, err := share.ParseLink(raw)
 	if err != nil {
 		return share.Link{}, fmt.Errorf("%w: expected https://host/s#… as the web app prints it", err)
+	}
+	return link, nil
+}
+
+// stdinLine reads the first line of stdin; none is an error that says so.
+func (e *env) stdinLine(ctx context.Context, none string) (string, error) {
+	line, err := interruptible(ctx, func() (string, error) { return bufio.NewReader(e.stdin).ReadString('\n') })
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil && (!errors.Is(err, io.EOF) || line == "") {
+		return "", errors.New(none)
+	}
+	return line, nil
+}
+
+// linkFromClipboard takes a link from the clipboard. Anything else there
+// may be a secret, so it is never shown.
+func linkFromClipboard() (share.Link, error) {
+	text, err := clipboard.Paste()
+	if err != nil {
+		return share.Link{}, fmt.Errorf("--clipboard: %w", err)
+	}
+	link, err := share.ParseLink(strings.TrimSpace(text))
+	if err != nil {
+		return share.Link{}, errNoLinkOnClipboard
 	}
 	return link, nil
 }

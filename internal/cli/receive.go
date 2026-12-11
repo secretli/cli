@@ -1,11 +1,9 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -24,28 +22,48 @@ type receiveOptions struct {
 func newReceiveCmd(e *env) *cobra.Command {
 	var o receiveOptions
 	cmd := &cobra.Command{
-		Use:   "receive [code]",
-		Short: "Receive a link sent with a code, and open it",
-		Long: `Receives a link that another device hands over with a short code, from
-secretli send or from "Send with a code" in the web app, and opens it like
-secretli open: text to stdout, files to the current directory or --out.
---link prints the link instead of opening it. --clipboard puts the text, or
-with --link the link, on the clipboard instead, as with open; the code is
-never taken from the clipboard.
+		Use:   "receive [link or code]",
+		Short: "Open a secret from a link or a code: text to stdout, files to disk",
+		Long: `Opens a secret from a link, or from a short code like 7-acid-rocket that
+another device shows with secretli share --code or "Send with a code" in the
+web app. Text is written to stdout exactly as it was shared; files are saved
+to the current directory, or to --out, and never overwrite anything unless
+--force is given. At a terminal, control characters in the text, which could
+steer the terminal, are shown as a replacement character, and you are told;
+--clipboard, or stdout to a file or pipe, gives the exact text.
 
-A one-time secret is described and you are asked before it is opened, as
-with open; --yes opens it without asking. Answering no prints the link,
-which still works. Where there is no terminal to ask on, receive needs
---yes or --link, and checks that before it takes the code.
+Of a secret with several files, at a terminal, the files are listed and you
+are asked which to save: Enter saves them all, and numbers, ranges and
+names or patterns pick some, as in 2, 1 3, 1-2 or *.jpg. --stdout asks for
+the one to write. With --yes or --json, or where there is no terminal to
+ask on, nothing is asked: every file is saved, and --stdout needs a secret
+of a single file.
 
-Typing is forgiving: "7 acid rocket", "7-ACID-ROCKET" and "7-aci-roc" all
-work. A wrong code ends the transfer on both sides; ask for a new one.
-Without an argument the code is read from stdin, or asked for at a terminal
-without showing it. A misspelt word is caught before the code is used.`,
-		Example: `  secretli receive 7-acid-rocket
+--clipboard uses the clipboard instead of the terminal: without an argument
+or a pipe, the link is taken from it instead of asked for, and text goes to
+it instead of the terminal, without its final line break, so it never shows
+in the terminal or its scrollback. The clipboard is cleared 45 seconds
+later, unless something else was copied by then. Files are saved as usual,
+and --json still prints the text. A code is never taken from the clipboard.
+
+Opening a one-time secret is what uses it up, so the secret is described
+first and you are asked before it is opened. --yes opens it without asking,
+and is needed where there is no terminal to ask on. Reusable secrets open
+right away. A code works once: answering no prints the link it brought,
+which still works, and --link prints that link instead of opening it.
+
+Typing a code is forgiving: "7 acid rocket", "7-ACID-ROCKET" and "7-aci-roc"
+all work. A wrong code ends the transfer on both sides; ask for a new one.
+Without an argument the link or code is read from stdin, or asked for at a
+terminal without showing it, which keeps it out of your shell history and
+the scrollback.`,
+		Example: `  secretli receive 'https://secretli.app/s#…'
+  secretli receive 7-acid-rocket
   secretli receive 7 acid rocket --out ./received
-  secretli receive 7-acid-rocket --link
-  secretli receive 7-acid-rocket -c        the text to the clipboard`,
+  secretli receive 'https://secretli.app/s#…' --stdout > backup.tgz
+  secretli receive 7-acid-rocket --link    print the link instead of opening it
+  secretli receive -c                      the link from the clipboard, the text back on it
+  pbpaste | secretli receive`,
 		Args:              cobra.ArbitraryArgs,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: run(func(cmd *cobra.Command, args []string) error {
@@ -53,25 +71,41 @@ without showing it. A misspelt word is caught before the code is used.`,
 		}),
 	}
 	addOpenFlags(cmd, &o.openOptions)
-	cmd.Flags().Lookup("clipboard").Usage = "the text, or with --link the link, to the clipboard instead of the terminal"
-	cmd.Flags().BoolVar(&o.linkOnly, "link", false, "print the link instead of opening it")
+	cmd.Flags().BoolVar(&o.linkOnly, "link", false, "with a code, print the link it brings instead of opening it")
 	return cmd
 }
 
 func (e *env) receive(ctx context.Context, o receiveOptions, args []string) error {
+	if err := checkClipboard(o.clipboard); err != nil {
+		return err
+	}
+	link, code, err := e.receiveArg(ctx, args, o.clipboard)
+	if err != nil {
+		return err
+	}
+	if link == nil {
+		return e.receiveCode(ctx, o, code)
+	}
+	if o.linkOnly {
+		return errors.New("--link prints the link a code brings; this is a link already")
+	}
+	err = e.openLink(ctx, o.openOptions, *link)
+	if errors.Is(err, errNotOpened) {
+		e.note("Not opened; the link still works.\n")
+		return &exitWith{code: ExitError}
+	}
+	return err
+}
+
+// receiveCode takes the link another device hands over with a code, then
+// opens it, or with --link prints it.
+func (e *env) receiveCode(ctx context.Context, o receiveOptions, code transfer.Code) error {
 	// A code works once: find out now whether what it brings could be
 	// opened, rather than lose the link after the transfer.
 	if !o.yes && !o.linkOnly && !e.canAsk() {
 		return errors.New("receive asks before it opens a one-time secret, and there is no terminal to ask on; use --yes to open it anyway, or --link to print the link")
 	}
-	if err := checkClipboard(o.clipboard); err != nil {
-		return err
-	}
 	server, err := share.Origin(e.server)
-	if err != nil {
-		return err
-	}
-	code, err := e.codeArg(ctx, args)
 	if err != nil {
 		return err
 	}
@@ -116,38 +150,61 @@ func (e *env) printLink(link share.Link) error {
 	return nil
 }
 
-// codeArg takes the code from the arguments, which may be its parts, from
-// stdin, or from a prompt.
-func (e *env) codeArg(ctx context.Context, args []string) (transfer.Code, error) {
+// receiveArg takes a link or a code from the arguments, which may be the
+// code's parts, from stdin, or from a prompt; with fromClipboard, a link
+// from the clipboard instead of the prompt. One of link and code is set.
+func (e *env) receiveArg(ctx context.Context, args []string, fromClipboard bool) (*share.Link, transfer.Code, error) {
 	raw := strings.Join(args, " ")
 	switch {
 	case raw != "":
 	case !e.stdinTTY:
-		line, err := interruptible(ctx, func() (string, error) { return bufio.NewReader(e.stdin).ReadString('\n') })
-		if ctx.Err() != nil {
-			return transfer.Code{}, ctx.Err()
-		}
-		if err != nil && (!errors.Is(err, io.EOF) || line == "") {
-			return transfer.Code{}, errors.New("no code given, and nothing on stdin")
+		line, err := e.stdinLine(ctx, "no link or code given, and nothing on stdin")
+		if err != nil {
+			return nil, transfer.Code{}, err
 		}
 		raw = line
+	case fromClipboard:
+		link, err := linkFromClipboard()
+		if err != nil {
+			return nil, transfer.Code{}, err
+		}
+		return &link, transfer.Code{}, nil
 	default:
 		t, err := e.terminal()
 		if err != nil {
-			return transfer.Code{}, errors.New("no code given")
+			return nil, transfer.Code{}, errors.New("no link or code given")
 		}
 		defer t.close()
-		// The words are the key to the transfer, so they aren't shown.
-		if raw, err = t.askSecret(ctx, "Code (not shown): "); err != nil {
-			return transfer.Code{}, err
+		// A link is the key, and a code's words are the key to the
+		// transfer, so neither is shown.
+		if raw, err = t.askSecret(ctx, "Paste the link or type the code (not shown): "); err != nil {
+			return nil, transfer.Code{}, err
 		}
 	}
+	raw = strings.TrimSpace(raw)
+	if looksLikeLink(raw) {
+		link, err := parseLink(raw)
+		if err != nil {
+			return nil, transfer.Code{}, err
+		}
+		return &link, transfer.Code{}, nil
+	}
+	code, err := parseCode(raw)
+	return nil, code, err
+}
+
+// looksLikeLink tells a link from a code, which is a number and words.
+func looksLikeLink(raw string) bool {
+	return strings.ContainsAny(raw, "/#:.")
+}
+
+func parseCode(raw string) (transfer.Code, error) {
 	code, err := transfer.ParseCode(raw)
 	if unknown, ok := errors.AsType[*transfer.UnknownWordError](err); ok {
 		return transfer.Code{}, explain(err, fmt.Sprintf("%q isn't a code word; check the spelling", unknown.Word))
 	}
 	if err != nil {
-		return transfer.Code{}, explain(err, "codes look like 7-acid-rocket: a number and two words")
+		return transfer.Code{}, explain(err, "expected a link, https://host/s#…, or a code like 7-acid-rocket: a number and two words")
 	}
 	return code, nil
 }
