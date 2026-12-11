@@ -110,8 +110,7 @@ func (e *WrongPasswordError) Is(target error) bool { return target == ErrWrongPa
 // password, with the count the server sent along.
 func wrongPassword(err error) error {
 	left := -1
-	var apiErr *api.Error
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*api.Error](err); ok {
 		// JSON numbers arrive as float64; anything else is no count.
 		if n, ok := apiErr.Details["attempts_left"].(float64); ok && n >= 0 && n <= 1000 && n == math.Trunc(n) {
 			left = int(n)
@@ -552,8 +551,7 @@ func describeSourceError(err error) error {
 }
 
 func describeUploadError(err error) error {
-	var apiErr *api.Error
-	if errors.As(err, &apiErr) {
+	if apiErr, ok := errors.AsType[*api.Error](err); ok {
 		switch {
 		case apiErr.Status == http.StatusBadRequest && strings.Contains(apiErr.Message, "maximum size"):
 			return ErrTooLarge

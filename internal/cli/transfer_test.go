@@ -48,7 +48,7 @@ func TestSendAndReceiveWithACode(t *testing.T) {
 		t.Fatalf("share: exit %d, %q", code, stderr)
 	}
 	ownerLink := ""
-	for _, line := range strings.Split(stderr, "\n") {
+	for line := range strings.SplitSeq(stderr, "\n") {
 		if strings.HasPrefix(line, srv.URL) {
 			ownerLink = line
 		}

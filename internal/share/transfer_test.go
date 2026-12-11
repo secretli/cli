@@ -136,8 +136,7 @@ func TestANameplateIsClaimedOnce(t *testing.T) {
 		t.Errorf("unknown nameplate: %v", err)
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	code, _ := sendInBackground(ctx, t, srv, transferLink)
 	if _, err := c.ClaimTransfer(context.Background(), code.Nameplate); err != nil {
 		t.Fatal(err)

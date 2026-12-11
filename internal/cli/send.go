@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -84,9 +85,7 @@ func (e *env) handOver(ctx context.Context, link share.Link, extra map[string]an
 func (e *env) printCode(code transfer.Code, expiresAt time.Time, origin string, extra map[string]any) {
 	if e.json {
 		out := map[string]any{"code": code.String(), "code_expires_at": expiresAt.UTC()}
-		for k, v := range extra {
-			out[k] = v
-		}
+		maps.Copy(out, extra)
 		_ = e.emitJSON(out)
 		return
 	}
