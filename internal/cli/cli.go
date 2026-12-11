@@ -1,5 +1,5 @@
-// Package cli is the secretli command: share, open, status and delete, and
-// send and receive for handing a link over with a short code.
+// Package cli is the secretli command: share and receive, by link or with a
+// short code, and status and delete.
 //
 // stdout carries the result and nothing else, so `secretli share … | pbcopy`
 // copies exactly the link; everything said to the person goes to stderr.
@@ -119,13 +119,12 @@ Links from this command open in the web app and the other way round.`,
 		Example: `  secretli share                       type or paste a secret, then Ctrl-D
   pbpaste | secretli share -e 1h       text from a pipe, gone after an hour
   secretli share deploy.key notes.pdf  one or more files
-  secretli open <link>                 text to stdout, files to the current directory
-  secretli status <link>               what a link points to, without opening it
-  secretli delete <owner-link>         remove a secret for everyone
-  secretli send <link>                 hand a link to another device with a short code
-  secretli receive 7-acid-rocket       open what another device sends with a code
   secretli share -c --code             the clipboard's text, handed over with a code
-  secretli receive 7-acid-rocket -c    and on the other device, back onto the clipboard`,
+  secretli receive <link>              text to stdout, files to the current directory
+  secretli receive 7-acid-rocket       open what another device hands over with a code
+  secretli receive 7-acid-rocket -c    the text onto the clipboard
+  secretli status <link>               what a link points to, without opening it
+  secretli delete <owner-link>         remove a secret for everyone`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       version(),
@@ -144,7 +143,7 @@ Links from this command open in the web app and the other way round.`,
 	root.PersistentFlags().BoolVarP(&e.quiet, "quiet", "q", false, "print only the result")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return err })
 
-	root.AddCommand(newShareCmd(e), newOpenCmd(e), newStatusCmd(e), newDeleteCmd(e), newSendCmd(e), newReceiveCmd(e), newClearClipboardCmd())
+	root.AddCommand(newShareCmd(e), newReceiveCmd(e), newStatusCmd(e), newDeleteCmd(e), newClearClipboardCmd())
 	return root
 }
 

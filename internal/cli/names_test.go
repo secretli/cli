@@ -254,7 +254,7 @@ func TestOpenSavesFilesOfTheSameName(t *testing.T) {
 		t.Fatalf("share: exit %d, %q", code, stderr)
 	}
 	out := t.TempDir()
-	_, stderr, code = runCLI(t, "", "open", strings.TrimSpace(stdout), "--yes", "--out", out)
+	_, stderr, code = runCLI(t, "", "receive", strings.TrimSpace(stdout), "--yes", "--out", out)
 	if code != 0 || !strings.Contains(stderr, "notes.txt as notes (2).txt") {
 		t.Fatalf("open: exit %d, stderr %q", code, stderr)
 	}
@@ -283,7 +283,7 @@ func TestOpenNumbersAFileThatExistsOnlyForAOneTimeSecret(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("share: exit %d, %q", code, stderr)
 	}
-	if _, stderr, code = runCLI(t, "", "open", strings.TrimSpace(stdout), "--yes", "--out", out); code == 0 || !strings.Contains(stderr, "notes.txt exists") {
+	if _, stderr, code = runCLI(t, "", "receive", strings.TrimSpace(stdout), "--yes", "--out", out); code == 0 || !strings.Contains(stderr, "notes.txt exists") {
 		t.Fatalf("open reusable: exit %d, stderr %q", code, stderr)
 	}
 
@@ -291,7 +291,7 @@ func TestOpenNumbersAFileThatExistsOnlyForAOneTimeSecret(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("share: exit %d, %q", code, stderr)
 	}
-	if _, stderr, code = runCLI(t, "", "open", strings.TrimSpace(stdout), "--yes", "--out", out); code != 0 || !strings.Contains(stderr, "notes.txt as notes (2).txt") {
+	if _, stderr, code = runCLI(t, "", "receive", strings.TrimSpace(stdout), "--yes", "--out", out); code != 0 || !strings.Contains(stderr, "notes.txt as notes (2).txt") {
 		t.Fatalf("open one-time: exit %d, stderr %q", code, stderr)
 	}
 	for name, want := range map[string]string{"notes.txt": "there before", "notes (2).txt": "the secret"} {

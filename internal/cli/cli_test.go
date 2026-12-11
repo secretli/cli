@@ -102,7 +102,7 @@ func TestShareOpenStatusDeleteFromThePipe(t *testing.T) {
 	}
 
 	// The text comes back exactly, newline included, with the description on stderr.
-	stdout, stderr, code = runCLI(t, "", "open", link, "--yes")
+	stdout, stderr, code = runCLI(t, "", "receive", link, "--yes")
 	if code != 0 || stdout != "the launch code\n" {
 		t.Fatalf("open: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -116,7 +116,7 @@ func TestShareOpenStatusDeleteFromThePipe(t *testing.T) {
 	if code != ExitGone || stdout != "This secret is gone: it may have expired, been opened or been deleted.\n" {
 		t.Errorf("status after open: exit %d, stdout %q", code, stdout)
 	}
-	_, stderr, code = runCLI(t, "", "open", link)
+	_, stderr, code = runCLI(t, "", "receive", link)
 	if code != ExitGone || stderr != "secretli: this secret is gone: it may have expired, been opened or been deleted\n" {
 		t.Errorf("open after open: exit %d, stderr %q", code, stderr)
 	}
@@ -161,19 +161,19 @@ func TestJSONAndFilesAndPasswords(t *testing.T) {
 	}
 
 	// No password where one is needed, and a wrong one: exit 3 both times.
-	_, stderr, code = runCLI(t, "", "open", shared.Link)
+	_, stderr, code = runCLI(t, "", "receive", shared.Link)
 	if code != ExitPassword || !strings.Contains(stderr, "needs a password") {
 		t.Errorf("open without password: exit %d, stderr %q", code, stderr)
 	}
 	t.Setenv("SECRETLI_PASSWORD", "wrong")
-	_, stderr, code = runCLI(t, "", "open", shared.Link)
+	_, stderr, code = runCLI(t, "", "receive", shared.Link)
 	if code != ExitPassword || !strings.Contains(stderr, "wrong password; 9 tries left before the secret is deleted") {
 		t.Errorf("open with wrong password: exit %d, stderr %q", code, stderr)
 	}
 	t.Setenv("SECRETLI_PASSWORD", "")
 
 	out := filepath.Join(dir, "received")
-	stdout, stderr, code = runCLI(t, "", "open", shared.Link, "--password-file", filepath.Join(dir, "pass"), "--out", out, "--json")
+	stdout, stderr, code = runCLI(t, "", "receive", shared.Link, "--password-file", filepath.Join(dir, "pass"), "--out", out, "--json")
 	if code != 0 {
 		t.Fatalf("open: exit %d, stderr %q", code, stderr)
 	}
@@ -196,14 +196,14 @@ func TestJSONAndFilesAndPasswords(t *testing.T) {
 	}
 
 	// Saving again refuses to overwrite; --force allows it; --stdout streams it.
-	_, stderr, code = runCLI(t, "", "open", shared.Link, "--password-file", filepath.Join(dir, "pass"), "--out", out)
+	_, stderr, code = runCLI(t, "", "receive", shared.Link, "--password-file", filepath.Join(dir, "pass"), "--out", out)
 	if code != ExitError || !strings.Contains(stderr, "exists") {
 		t.Errorf("overwrite: exit %d, stderr %q", code, stderr)
 	}
-	if _, _, code = runCLI(t, "", "open", shared.Link, "--password-file", filepath.Join(dir, "pass"), "--out", out, "--force"); code != 0 {
+	if _, _, code = runCLI(t, "", "receive", shared.Link, "--password-file", filepath.Join(dir, "pass"), "--out", out, "--force"); code != 0 {
 		t.Errorf("force: exit %d", code)
 	}
-	stdout, _, code = runCLI(t, "", "open", shared.Link, "--password-file", filepath.Join(dir, "pass"), "--stdout")
+	stdout, _, code = runCLI(t, "", "receive", shared.Link, "--password-file", filepath.Join(dir, "pass"), "--stdout")
 	if code != 0 || stdout != "notes" {
 		t.Errorf("stdout mode: exit %d, stdout %q", code, stdout)
 	}
@@ -234,7 +234,7 @@ func TestJSONAndFilesAndPasswords(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &status); err != nil || code != ExitGone || !reflect.DeepEqual(status, want) {
 		t.Errorf("status after delete: exit %d, %v, %q", code, err, stdout)
 	}
-	stdout, _, code = runCLI(t, "", "open", shared.Link, "--json")
+	stdout, _, code = runCLI(t, "", "receive", shared.Link, "--json")
 	status = nil
 	if err := json.Unmarshal([]byte(stdout), &status); err != nil || code != ExitGone || status["code"] != float64(ExitGone) || len(status) != 2 {
 		t.Errorf("open after delete: exit %d, %v, %q", code, err, stdout)
@@ -254,15 +254,15 @@ func TestTheLastWrongPasswordEndsWithGone(t *testing.T) {
 
 	t.Setenv("SECRETLI_PASSWORD", "wrong")
 	for left := 9; left > 1; left-- {
-		_, stderr, code = runCLI(t, "", "open", link)
+		_, stderr, code = runCLI(t, "", "receive", link)
 		if want := fmt.Sprintf("wrong password; %d tries left before the secret is deleted", left); code != ExitPassword || !strings.Contains(stderr, want) {
 			t.Fatalf("wrong password: exit %d, stderr %q, want %q", code, stderr, want)
 		}
 	}
-	if _, stderr, code = runCLI(t, "", "open", link); code != ExitPassword || !strings.Contains(stderr, "1 try left") {
+	if _, stderr, code = runCLI(t, "", "receive", link); code != ExitPassword || !strings.Contains(stderr, "1 try left") {
 		t.Fatalf("second to last: exit %d, stderr %q", code, stderr)
 	}
-	stdout, _, code = runCLI(t, "", "open", link, "--json")
+	stdout, _, code = runCLI(t, "", "receive", link, "--json")
 	var failed struct {
 		Error string `json:"error"`
 		Code  int    `json:"code"`
@@ -272,7 +272,7 @@ func TestTheLastWrongPasswordEndsWithGone(t *testing.T) {
 	}
 
 	t.Setenv("SECRETLI_PASSWORD", "hunter2")
-	if _, stderr, code = runCLI(t, "", "open", link); code != ExitGone || !strings.Contains(stderr, "gone") {
+	if _, stderr, code = runCLI(t, "", "receive", link); code != ExitGone || !strings.Contains(stderr, "gone") {
 		t.Errorf("the right password afterwards: exit %d, stderr %q", code, stderr)
 	}
 }
@@ -290,7 +290,7 @@ func TestUsageAndInputRules(t *testing.T) {
 	if _, stderr, code := runCLI(t, "", "share", server); code != ExitError || !strings.Contains(stderr, "nothing to share") {
 		t.Errorf("empty stdin: exit %d, stderr %q", code, stderr)
 	}
-	if _, stderr, code := runCLI(t, "", "open", "https://secretli.app/share"); code != ExitError || !strings.Contains(stderr, "not a Secretli link") {
+	if _, stderr, code := runCLI(t, "", "receive", "https://secretli.app/share"); code != ExitError || !strings.Contains(stderr, "not a Secretli link") {
 		t.Errorf("bad link: exit %d, stderr %q", code, stderr)
 	}
 	if _, stderr, code := runCLI(t, "", "share", server, "-p", "-t", "x"); code != ExitError || !strings.Contains(stderr, "SECRETLI_PASSWORD") {

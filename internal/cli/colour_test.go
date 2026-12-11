@@ -38,11 +38,11 @@ func TestNoColourOffATerminal(t *testing.T) {
 	srv := fakeServer(t)
 	link := shareFiles(t, "--server="+srv.URL, []string{"a.txt"}, "--reusable")
 	out := t.TempDir()
-	_, stderr, code := runCLI(t, "", "open", link, "--out", out)
+	_, stderr, code := runCLI(t, "", "receive", link, "--out", out)
 	if code != 0 || strings.Contains(stderr, "\x1b") || !strings.HasSuffix(stderr, "\nSaved a.txt (13 B) to "+out+".\n") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}
-	_, stderr, code = runCLI(t, "", "open", link+"x")
+	_, stderr, code = runCLI(t, "", "receive", link+"x")
 	if code == 0 || !strings.HasPrefix(stderr, "secretli: ") || strings.Contains(stderr, "\x1b") {
 		t.Errorf("exit %d, stderr %q", code, stderr)
 	}

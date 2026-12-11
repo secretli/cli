@@ -51,7 +51,9 @@ instead of printing it. The clipboard is cleared 45 seconds later. With
 
 Links open once unless --reusable is set, and expire after a day unless
 --expires says otherwise. --code hands the link to another device with a
-short code instead of printing it, as secretli send does.`,
+short code like 7-acid-rocket instead of printing it, and waits until it was
+handed over: on the other device, run secretli receive with the code, or
+type it at the server's /c page. The owner link stays here.`,
 		Example: `  secretli share                          type or paste, then Ctrl-D
   pbpaste | secretli share                text from a pipe
   secretli share -c                       the clipboard's text in, the link out

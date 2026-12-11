@@ -146,7 +146,7 @@ func TestOpenAsksWhichFilesToSave(t *testing.T) {
 	t.Run("a subset", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "out")
 		asked := answeringInTurn(t, "1 3")
-		_, stderr, code := runCLI(t, "", "open", link, "--out", out)
+		_, stderr, code := runCLI(t, "", "receive", link, "--out", out)
 		if code != 0 || !strings.Contains(stderr, "Saved a.txt (13 B), c.jpg (13 B) to "+out+".") {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
@@ -162,7 +162,7 @@ func TestOpenAsksWhichFilesToSave(t *testing.T) {
 	t.Run("Enter saves all", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "out")
 		answeringInTurn(t, "")
-		if _, stderr, code := runCLI(t, "", "open", link, "--out", out); code != 0 {
+		if _, stderr, code := runCLI(t, "", "receive", link, "--out", out); code != 0 {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
 		if got := savedIn(t, out); !reflect.DeepEqual(got, []string{"a.txt", "b.jpg", "c.jpg"}) {
@@ -173,7 +173,7 @@ func TestOpenAsksWhichFilesToSave(t *testing.T) {
 	t.Run("a wrong answer asks again", func(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "out")
 		asked := answeringInTurn(t, "4", "*.png", "*.JPG")
-		if _, stderr, code := runCLI(t, "", "open", link, "--out", out); code != 0 {
+		if _, stderr, code := runCLI(t, "", "receive", link, "--out", out); code != 0 {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
 		if got := savedIn(t, out); !reflect.DeepEqual(got, []string{"b.jpg", "c.jpg"}) {
@@ -194,7 +194,7 @@ func TestOpenAsksWhichFilesToSave(t *testing.T) {
 			t.Fatal(err)
 		}
 		asked := answeringInTurn(t, "", "2-3")
-		if _, stderr, code := runCLI(t, "", "open", link, "--out", out); code != 0 {
+		if _, stderr, code := runCLI(t, "", "receive", link, "--out", out); code != 0 {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
 		if got := savedIn(t, out); !reflect.DeepEqual(got, []string{"a.txt", "b.jpg", "c.jpg"}) {
@@ -210,7 +210,7 @@ func TestOpenAsksWhichFilesToSave(t *testing.T) {
 			t.Fatal(err)
 		}
 		openTTY = func() (*terminal, error) { return nil, errNoTerminal }
-		if _, stderr, code := runCLI(t, "", "open", link, "--out", out); code != ExitError || !strings.Contains(stderr, "c.jpg exists") {
+		if _, stderr, code := runCLI(t, "", "receive", link, "--out", out); code != ExitError || !strings.Contains(stderr, "c.jpg exists") {
 			t.Errorf("exit %d, stderr %q", code, stderr)
 		}
 		if got := savedIn(t, out); !reflect.DeepEqual(got, []string{"c.jpg"}) {
@@ -224,7 +224,7 @@ func TestOneTimeFilesWarnBeforeTheQuestion(t *testing.T) {
 	link := shareFiles(t, "--server="+srv.URL, []string{"a.txt", "b.jpg"})
 	out := filepath.Join(t.TempDir(), "out")
 	asked := answeringInTurn(t, "y", "b.jpg")
-	if _, stderr, code := runCLI(t, "", "open", link, "--out", out); code != 0 {
+	if _, stderr, code := runCLI(t, "", "receive", link, "--out", out); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
 	if got := savedIn(t, out); !reflect.DeepEqual(got, []string{"b.jpg"}) {
@@ -274,7 +274,7 @@ func TestLargeOneTimeFilesWarnOfTheDeadline(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "out")
 	asked := answeringInTurn(t, "y", "2")
 	from := time.Now()
-	if _, stderr, code := runCLI(t, "", "open", link, "--out", out); code != 0 {
+	if _, stderr, code := runCLI(t, "", "receive", link, "--out", out); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
 	warnings := deadlineWarning(from, time.Now())
@@ -295,7 +295,7 @@ func TestFilesAreSavedWithoutAQuestion(t *testing.T) {
 		link := shareFiles(t, server, names)
 		out := filepath.Join(t.TempDir(), "out")
 		asked := answeringInTurn(t, "1")
-		if _, stderr, code := runCLI(t, "", "open", link, "--out", out, "--yes"); code != 0 {
+		if _, stderr, code := runCLI(t, "", "receive", link, "--out", out, "--yes"); code != 0 {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
 		if got := savedIn(t, out); !reflect.DeepEqual(got, names) || asked.Len() != 0 {
@@ -306,7 +306,7 @@ func TestFilesAreSavedWithoutAQuestion(t *testing.T) {
 	t.Run("no terminal", func(t *testing.T) {
 		link := shareFiles(t, server, names, "--reusable")
 		out := filepath.Join(t.TempDir(), "out")
-		if _, stderr, code := runCLI(t, "", "open", link, "--out", out); code != 0 {
+		if _, stderr, code := runCLI(t, "", "receive", link, "--out", out); code != 0 {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
 		if got := savedIn(t, out); !reflect.DeepEqual(got, names) {
@@ -318,7 +318,7 @@ func TestFilesAreSavedWithoutAQuestion(t *testing.T) {
 		link := shareFiles(t, server, names, "--reusable")
 		out := filepath.Join(t.TempDir(), "out")
 		asked := answeringInTurn(t, "1")
-		stdout, stderr, code := runCLI(t, "", "open", link, "--out", out, "--json")
+		stdout, stderr, code := runCLI(t, "", "receive", link, "--out", out, "--json")
 		if code != 0 {
 			t.Fatalf("exit %d, stderr %q", code, stderr)
 		}
@@ -338,7 +338,7 @@ func TestFilesAreSavedWithoutAQuestion(t *testing.T) {
 	t.Run("text", func(t *testing.T) {
 		link, _ := shareText(t, server, "just text\n", "--reusable")
 		asked := answeringInTurn(t, "1")
-		if stdout, stderr, code := runCLI(t, "", "open", link); code != 0 || stdout != "just text\n" || asked.Len() != 0 {
+		if stdout, stderr, code := runCLI(t, "", "receive", link); code != 0 || stdout != "just text\n" || asked.Len() != 0 {
 			t.Errorf("exit %d, stdout %q, stderr %q, asked %q", code, stdout, stderr, asked.String())
 		}
 	})
@@ -350,7 +350,7 @@ func TestStdoutTakesOneOfSeveralFiles(t *testing.T) {
 
 	// At a terminal it asks which one, until the answer is exactly one.
 	asked := answeringInTurn(t, "", "1 2", "c.jpg")
-	stdout, stderr, code := runCLI(t, "", "open", link, "--stdout")
+	stdout, stderr, code := runCLI(t, "", "receive", link, "--stdout")
 	if code != 0 || stdout != "this is c.jpg" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -360,7 +360,7 @@ func TestStdoutTakesOneOfSeveralFiles(t *testing.T) {
 
 	// Without one it can't ask.
 	openTTY = func() (*terminal, error) { return nil, errNoTerminal }
-	if _, stderr, code := runCLI(t, "", "open", link, "--stdout"); code != ExitError || !strings.Contains(stderr, "--stdout is for a single file, and this secret has 3") {
+	if _, stderr, code := runCLI(t, "", "receive", link, "--stdout"); code != ExitError || !strings.Contains(stderr, "--stdout is for a single file, and this secret has 3") {
 		t.Errorf("without a terminal: exit %d, stderr %q", code, stderr)
 	}
 }
@@ -368,9 +368,15 @@ func TestStdoutTakesOneOfSeveralFiles(t *testing.T) {
 func TestReceiveAsksWhichFilesToSave(t *testing.T) {
 	srv := fakeServer(t)
 	server := "--server=" + srv.URL
-	link := shareFiles(t, server, []string{"a.txt", "b.jpg"})
-	sender := startCLI(t, "", "send", link)
-	transferCode := firstLine(t, sender)
+	dir := t.TempDir()
+	var files []string
+	for _, name := range []string{"a.txt", "b.jpg"} {
+		files = append(files, filepath.Join(dir, name))
+		if err := os.WriteFile(files[len(files)-1], []byte("this is "+name), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sender, transferCode, _ := shareWithCode(t, "", append([]string{server}, files...)...)
 
 	out := filepath.Join(t.TempDir(), "out")
 	asked := answeringInTurn(t, "y", "1")
@@ -381,7 +387,7 @@ func TestReceiveAsksWhichFilesToSave(t *testing.T) {
 		t.Errorf("saved %v, asked %q", got, asked.String())
 	}
 	if code := exitOf(t, sender); code != 0 {
-		t.Errorf("send: exit %d", code)
+		t.Errorf("share: exit %d", code)
 	}
 }
 
@@ -396,7 +402,7 @@ func TestOpenPicksFromBundleVersion3(t *testing.T) {
 
 	out := filepath.Join(t.TempDir(), "out")
 	answeringInTurn(t, "2")
-	if _, stderr, code := runCLI(t, "", "open", link.Recipient().String(), "--out", out); code != 0 {
+	if _, stderr, code := runCLI(t, "", "receive", link.Recipient().String(), "--out", out); code != 0 {
 		t.Fatalf("exit %d, stderr %q", code, stderr)
 	}
 	if got := savedIn(t, out); !reflect.DeepEqual(got, []string{"b.jpg"}) {
@@ -433,7 +439,7 @@ func TestAnInterruptEndsTheQuestion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan int, 1)
-	go func() { done <- execute(ctx, []string{"open", link, "--out", out}, stdin, stdout, stderr) }()
+	go func() { done <- execute(ctx, []string{"receive", link, "--out", out}, stdin, stdout, stderr) }()
 
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if b, _ := os.ReadFile(filepath.Join(dir, "asked")); strings.Contains(string(b), "Save which?") {

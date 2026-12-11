@@ -94,7 +94,7 @@ func TestOpenCopiesTheSecretInsteadOfPrintingIt(t *testing.T) {
 	cb := fakeClipboard(t)
 	link, _ := shareText(t, "--server="+srv.URL, "hunter2\n")
 
-	stdout, stderr, code := runCLI(t, "", "open", link, "--clipboard", "--yes")
+	stdout, stderr, code := runCLI(t, "", "receive", link, "--clipboard", "--yes")
 	if code != 0 || stdout != "" {
 		t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -135,7 +135,7 @@ func TestShareCopiesTheLinkInsteadOfPrintingIt(t *testing.T) {
 	if !strings.Contains(stderr, "Copied the link to the clipboard; it is cleared in 45 seconds.") || !strings.Contains(stderr, "Owner link") || strings.Contains(stderr, link+"\n") {
 		t.Errorf("stderr = %q", stderr)
 	}
-	if stdout, _, code := runCLI(t, "", "open", link, "--yes"); code != 0 || stdout != "the launch code" {
+	if stdout, _, code := runCLI(t, "", "receive", link, "--yes"); code != 0 || stdout != "the launch code" {
 		t.Errorf("open: exit %d, stdout %q", code, stdout)
 	}
 
@@ -177,9 +177,8 @@ func TestClipboardIsRefusedBeforeAnythingIsUsedUp(t *testing.T) {
 	clipboard = noClipboard{}
 	for _, args := range [][]string{
 		{"share", server, "-t", "x", "-c"},
-		{"open", link, "-c", "--yes"},
+		{"receive", link, "-c", "--yes"},
 		{"status", link, "-c"},
-		{"send", link, "-c"},
 		{"delete", owner, "-c", "--yes"},
 		{"receive", "7-acid-rocket", server, "-c", "--yes"},
 	} {
@@ -192,7 +191,7 @@ func TestClipboardIsRefusedBeforeAnythingIsUsedUp(t *testing.T) {
 	if _, _, code := runCLI(t, "", "status", owner); code != 0 {
 		t.Errorf("owner link afterwards: exit %d", code)
 	}
-	if stdout, _, code := runCLI(t, "", "open", link, "--yes"); code != 0 || stdout != "only once\n" {
+	if stdout, _, code := runCLI(t, "", "receive", link, "--yes"); code != 0 || stdout != "only once\n" {
 		t.Errorf("afterwards: exit %d, stdout %q", code, stdout)
 	}
 }
@@ -210,7 +209,7 @@ func TestOpenWithTheClipboardSavesFilesAndKeepsJSON(t *testing.T) {
 	}
 	fileLink, _ := shareText(t, server, "", notes)
 	out := filepath.Join(dir, "received")
-	if _, stderr, code := runCLI(t, "", "open", fileLink, "-c", "--yes", "--out", out); code != 0 {
+	if _, stderr, code := runCLI(t, "", "receive", fileLink, "-c", "--yes", "--out", out); code != 0 {
 		t.Fatalf("files: exit %d, stderr %q", code, stderr)
 	}
 	if data, err := os.ReadFile(filepath.Join(out, "notes.txt")); err != nil || string(data) != "notes" {
@@ -218,7 +217,7 @@ func TestOpenWithTheClipboardSavesFilesAndKeepsJSON(t *testing.T) {
 	}
 
 	link, _ := shareText(t, server, "in json\n")
-	stdout, stderr, code := runCLI(t, "", "--json", "open", link, "-c", "--yes")
+	stdout, stderr, code := runCLI(t, "", "--json", "receive", link, "-c", "--yes")
 	if code != 0 || !strings.Contains(stdout, `"text":"in json\n"`) {
 		t.Errorf("json: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -234,7 +233,7 @@ func TestACopyThatFailsPrintsTheSecretAfterAll(t *testing.T) {
 	link, _ := shareText(t, "--server="+srv.URL, "hunter2\n")
 
 	// The one-time secret is used up by then, so this is the only copy.
-	stdout, stderr, code := runCLI(t, "", "open", link, "--clipboard", "--yes")
+	stdout, stderr, code := runCLI(t, "", "receive", link, "--clipboard", "--yes")
 	if code != 0 || stdout != "hunter2\n" || !strings.Contains(stderr, "Couldn't copy to the clipboard (xclip: exit status 1), so here it is:") {
 		t.Errorf("open: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
@@ -251,19 +250,18 @@ func TestReceiveCopies(t *testing.T) {
 	server := "--server=" + srv.URL
 	cb := fakeClipboard(t)
 
-	receive := func(link string, args ...string) (string, string, int) {
+	// receive hands a new secret over with a code and receives it with args.
+	receive := func(stdin string, shared []string, args ...string) (stdout, stderr, link string, code int) {
 		t.Helper()
-		sender := startCLI(t, "", "send", link)
-		transferCode := firstLine(t, sender)
-		stdout, stderr, code := runCLI(t, "", append([]string{"receive", transferCode, server}, args...)...)
+		sender, transferCode, link := shareWithCode(t, stdin, append([]string{server}, shared...)...)
+		stdout, stderr, code = runCLI(t, "", append([]string{"receive", transferCode, server}, args...)...)
 		if c := exitOf(t, sender); c != 0 {
-			t.Errorf("send: exit %d, stderr %q", c, sender.stderr())
+			t.Errorf("share: exit %d, stderr %q", c, sender.stderr())
 		}
-		return stdout, stderr, code
+		return stdout, stderr, link, code
 	}
 
-	link, _ := shareText(t, server, "handed over\n")
-	if stdout, stderr, code := receive(link, "-c", "--yes"); code != 0 || stdout != "" {
+	if stdout, stderr, _, code := receive("handed over\n", nil, "-c", "--yes"); code != 0 || stdout != "" {
 		t.Errorf("text: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if text, _ := cb.state(); text != "handed over" {
@@ -271,8 +269,8 @@ func TestReceiveCopies(t *testing.T) {
 	}
 
 	// With --link, the link is what goes on the clipboard.
-	link, _ = shareText(t, server, "a link\n")
-	if stdout, stderr, code := receive(link, "-c", "--link"); code != 0 || stdout != "" || !strings.Contains(stderr, "Copied the link") {
+	stdout, stderr, link, code := receive("a link\n", nil, "-c", "--link")
+	if code != 0 || stdout != "" || !strings.Contains(stderr, "Copied the link") {
 		t.Errorf("link: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if text, _ := cb.state(); text != link {
@@ -285,9 +283,8 @@ func TestReceiveCopies(t *testing.T) {
 	if err := os.WriteFile(notes, []byte("notes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	fileLink, _ := shareText(t, server, "", notes)
 	out := filepath.Join(dir, "received")
-	if _, stderr, code := receive(fileLink, "-c", "--yes", "--out", out); code != 0 {
+	if _, stderr, _, code := receive("", []string{notes}, "-c", "--yes", "--out", out); code != 0 {
 		t.Errorf("files: exit %d, stderr %q", code, stderr)
 	}
 	if data, err := os.ReadFile(filepath.Join(out, "notes.txt")); err != nil || string(data) != "notes" {
@@ -356,7 +353,7 @@ func TestTabCompletion(t *testing.T) {
 	}
 
 	// Links and codes are not files.
-	for _, cmd := range []string{"open", "status", "delete", "send", "receive"} {
+	for _, cmd := range []string{"receive", "status", "delete"} {
 		if stdout, _, _ := runCLI(t, "", "__complete", cmd, ""); !strings.HasSuffix(strings.TrimSpace(stdout), ":4") {
 			t.Errorf("%s: %q", cmd, stdout)
 		}

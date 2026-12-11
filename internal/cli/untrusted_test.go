@@ -78,11 +78,11 @@ func TestTextWithControlCharactersStaysExactInAPipe(t *testing.T) {
 	const text = "title\x1b]0;x\x07 and\r a CR"
 	link, _ := shareText(t, "--server="+srv.URL, text, "--reusable")
 
-	stdout, stderr, code := runCLI(t, "", "open", link)
+	stdout, stderr, code := runCLI(t, "", "receive", link)
 	if code != 0 || stdout != text || strings.Contains(stderr, "control characters") {
 		t.Errorf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	stdout, _, code = runCLI(t, "", "open", link, "--json")
+	stdout, _, code = runCLI(t, "", "receive", link, "--json")
 	if code != 0 || !strings.Contains(stdout, `"text":"title\u001b]0;x\u0007 and\r a CR"`) {
 		t.Errorf("--json: exit %d, stdout %q", code, stdout)
 	}

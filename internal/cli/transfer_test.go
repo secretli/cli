@@ -29,6 +29,20 @@ func firstLine(t *testing.T, r *running) string {
 	}
 }
 
+// shareWithCode starts secretli share --code and waits for the code. link
+// is the link to hand out, read from what share says on stderr.
+func shareWithCode(t *testing.T, stdin string, args ...string) (sender *running, code, link string) {
+	t.Helper()
+	sender = startCLI(t, stdin, append([]string{"share", "--code"}, args...)...)
+	code = firstLine(t, sender)
+	owner := regexp.MustCompile(`https?://\S+/s#\S+`).FindString(sender.stderr())
+	if owner == "" {
+		t.Fatalf("no link in %q", sender.stderr())
+	}
+	link, _, _ = strings.Cut(owner, "!")
+	return sender, code, link
+}
+
 func exitOf(t *testing.T, r *running) int {
 	t.Helper()
 	select {
@@ -40,28 +54,16 @@ func exitOf(t *testing.T, r *running) int {
 	return -1
 }
 
-func TestSendAndReceiveWithACode(t *testing.T) {
+func TestShareAndReceiveWithACode(t *testing.T) {
 	srv := fakeServer(t)
 	server := "--server=" + srv.URL
-	_, stderr, code := runCLI(t, "the launch code\n", "share", server)
-	if code != 0 {
-		t.Fatalf("share: exit %d, %q", code, stderr)
-	}
-	ownerLink := ""
-	for line := range strings.SplitSeq(stderr, "\n") {
-		if strings.HasPrefix(line, srv.URL) {
-			ownerLink = line
-		}
-	}
 
-	// Given the owner link, send hands over only the link to hand out.
-	sender := startCLI(t, "", "send", ownerLink)
-	transferCode := firstLine(t, sender)
+	sender, transferCode, _ := shareWithCode(t, "the launch code\n", server)
 	if !regexp.MustCompile(`^[1-9][0-9]{0,2}-[a-z]+-[a-z]+$`).MatchString(transferCode) {
 		t.Fatalf("code = %q", transferCode)
 	}
-	if !strings.Contains(sender.stderr(), "the owner link stays here") || !strings.Contains(sender.stderr(), "/c and type the code") {
-		t.Errorf("send stderr = %q", sender.stderr())
+	if !strings.Contains(sender.stderr(), "/c and type the code") || !strings.Contains(sender.stderr(), "secretli receive "+transferCode) {
+		t.Errorf("share stderr = %q", sender.stderr())
 	}
 
 	// Typed loosely, in parts.
@@ -71,39 +73,33 @@ func TestSendAndReceiveWithACode(t *testing.T) {
 		t.Fatalf("receive: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if code := exitOf(t, sender); code != 0 || !strings.Contains(sender.stderr(), "Sent.") {
-		t.Errorf("send: exit %d, stderr %q", code, sender.stderr())
+		t.Errorf("share: exit %d, stderr %q", code, sender.stderr())
 	}
 }
 
 // A code can bring the link of a secret that is gone by now. receive says so
-// as open does, with the same exit code.
+// as it does for a link, with the same exit code.
 func TestReceivingAGoneSecretSaysItIsGone(t *testing.T) {
 	srv := fakeServer(t)
 	server := "--server=" + srv.URL
-	link, _, _ := runCLI(t, "secret\n", "share", server, "-q")
-	link = strings.TrimSpace(link)
-	if _, stderr, code := runCLI(t, "", "open", link, "--yes"); code != 0 {
-		t.Fatalf("open: exit %d, stderr %q", code, stderr)
+	sender, transferCode, link := shareWithCode(t, "secret\n", server)
+	if _, stderr, code := runCLI(t, "", "receive", link, "--yes"); code != 0 {
+		t.Fatalf("receive the link: exit %d, stderr %q", code, stderr)
 	}
 
-	sender := startCLI(t, "", "send", link)
-	transferCode := firstLine(t, sender)
 	stdout, stderr, code := runCLI(t, "", "receive", transferCode, server, "--yes")
 	if code != ExitGone || stdout != "" || stderr != "secretli: this secret is gone: it may have expired, been opened or been deleted\n" {
 		t.Errorf("receive: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if code := exitOf(t, sender); code != 0 {
-		t.Errorf("send: exit %d, stderr %q", code, sender.stderr())
+		t.Errorf("share: exit %d, stderr %q", code, sender.stderr())
 	}
 }
 
 func TestAWrongCodeFailsOnBothSides(t *testing.T) {
 	srv := fakeServer(t)
 	server := "--server=" + srv.URL
-	link, _, _ := runCLI(t, "secret\n", "share", server, "-q")
-
-	sender := startCLI(t, "", "send", strings.TrimSpace(link))
-	transferCode := firstLine(t, sender)
+	sender, transferCode, link := shareWithCode(t, "secret\n", server)
 	nameplate, _, _ := strings.Cut(transferCode, "-")
 	wrong := nameplate + "-yoyo-zucchini"
 	if transferCode == wrong {
@@ -114,12 +110,12 @@ func TestAWrongCodeFailsOnBothSides(t *testing.T) {
 	if code != ExitPassword || !strings.Contains(stderr, "the code didn't match; ask for a new code") {
 		t.Errorf("receive: exit %d, stderr %q", code, stderr)
 	}
-	if code := exitOf(t, sender); code != ExitPassword || !strings.Contains(sender.stderr(), "the code didn't match; run send again") {
-		t.Errorf("send: exit %d, stderr %q", code, sender.stderr())
+	if code := exitOf(t, sender); code != ExitPassword || !strings.Contains(sender.stderr(), "the code didn't match; share it again with --code") {
+		t.Errorf("share: exit %d, stderr %q", code, sender.stderr())
 	}
 	// The secret is still there: nothing was delivered or opened.
-	if stdout, _, code := runCLI(t, "", "open", strings.TrimSpace(link), "--yes"); code != 0 || stdout != "secret\n" {
-		t.Errorf("open after the mismatch: exit %d, stdout %q", code, stdout)
+	if stdout, _, code := runCLI(t, "", "receive", link, "--yes"); code != 0 || stdout != "secret\n" {
+		t.Errorf("receive after the mismatch: exit %d, stdout %q", code, stdout)
 	}
 }
 
@@ -163,7 +159,8 @@ func TestReceiveRefusesBadCodes(t *testing.T) {
 		says string
 	}{
 		{[]string{"receive", "7-acid-rocket", server, "--yes"}, ExitGone, "no transfer with that number"},
-		{[]string{"receive", "acid-rocket", server, "--yes"}, ExitError, "codes look like 7-acid-rocket"},
+		{[]string{"receive", "acid-rocket", server, "--yes"}, ExitError, "or a code like 7-acid-rocket"},
+		{[]string{"receive", srv.URL + "/s#" + strings.Repeat("A", 43), "--link"}, ExitError, "this is a link already"},
 		{[]string{"receive", "7-acid-rokcet", server, "--yes"}, ExitError, `"rokcet" isn't a code word`},
 		{[]string{"share", "-t", "x", "--code", "--qr", server}, ExitError, "leave out --qr"},
 	} {

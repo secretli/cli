@@ -9,56 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/spf13/cobra"
-
 	"github.com/secretli/cli/internal/share"
 	"github.com/secretli/cli/internal/share/api"
 	"github.com/secretli/format/go/transfer"
 )
-
-func newSendCmd(e *env) *cobra.Command {
-	var fromClipboard bool
-	cmd := &cobra.Command{
-		Use:   "send [link]",
-		Short: "Hand a link to another device with a short code",
-		Long: `Hands a link to another device with a short code like 7-acid-rocket, so
-nobody has to copy the link itself. On the other device, open the server's
-/c page and type the code, or run secretli receive.
-
-The link travels encrypted, and only after the other device has proved it
-typed the same code; the code's words never leave the two devices. A code
-works once and for ten minutes, and a wrong one ends the transfer. Given an
-owner link, only the link to hand out is sent; the owner link stays here.
-
-Prints the code and waits until the link was handed over. Without an
-argument the link is read from stdin, or asked for at a terminal without
-showing it.`,
-		Example: `  secretli send 'https://secretli.app/s#…'
-  secretli send -c                         the link from the clipboard
-  secretli share notes.txt -q | secretli send`,
-		Args:              cobra.MaximumNArgs(1),
-		ValidArgsFunction: cobra.NoFileCompletions,
-		RunE: run(func(cmd *cobra.Command, args []string) error {
-			ctx := cmd.Context()
-			if err := checkClipboard(fromClipboard); err != nil {
-				return err
-			}
-			link, err := e.linkArg(ctx, args, fromClipboard)
-			if errors.Is(err, errNoLinkOnClipboard) {
-				return fmt.Errorf("%w; to hand over the clipboard's text, use secretli share -c --code", err)
-			}
-			if err != nil {
-				return err
-			}
-			if link.IsOwner() {
-				e.note("Sending the link to hand out; the owner link stays here.\n")
-			}
-			return e.handOver(ctx, link.Recipient(), nil)
-		}),
-	}
-	cmd.Flags().BoolVarP(&fromClipboard, "clipboard", "c", false, "take the link from the clipboard instead of asking for it")
-	return cmd
-}
 
 // handOver sends a link with a code and waits until it was handed over.
 // extra goes into the JSON that announces the code.
@@ -125,13 +79,13 @@ func describeSendError(err error) error {
 	ended, isEnded := errors.AsType[*transfer.EndedError](err)
 	switch {
 	case errors.Is(err, share.ErrTooOld):
-		return explain(err, "this secretli is too old to send with a code; "+howToUpdate+" and run send again")
+		return explain(err, "this secretli is too old to send with a code; "+howToUpdate+" and share it again")
 	case errors.Is(err, transfer.ErrCodeMismatch):
-		return explain(err, "the code didn't match; run send again for a new code")
+		return explain(err, "the code didn't match; share it again with --code for a new code")
 	case isEnded && ended.Reason == "cancelled":
 		return explain(err, "the other device stopped the transfer")
 	case isEnded:
-		return explain(err, "nobody entered the code in time; run send again for a new code")
+		return explain(err, "nobody entered the code in time; share it again with --code for a new code")
 	case api.IsStatus(err, http.StatusServiceUnavailable):
 		return explain(err, "too many transfers right now; try again in a minute")
 	case api.IsStatus(err, http.StatusTooManyRequests):

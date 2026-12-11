@@ -157,7 +157,7 @@ func TestALinkTheServerHasNoRecordOfIsGone(t *testing.T) {
 	}{
 		{"an opened one-time secret", func(t *testing.T) (string, string) {
 			owner, recipient := shared(t)
-			if stdout, stderr, code := runCLI(t, "", "open", recipient, "--yes"); code != 0 || stdout != "the launch code\n" {
+			if stdout, stderr, code := runCLI(t, "", "receive", recipient, "--yes"); code != 0 || stdout != "the launch code\n" {
 				t.Fatalf("open: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 			}
 			return owner, recipient
@@ -202,12 +202,12 @@ func TestALinkTheServerHasNoRecordOfIsGone(t *testing.T) {
 			// open and delete are errors still: on stderr, and as JSON the error
 			// and its code, with nothing more to tell.
 			const notFound = "secretli: this secret is gone: it may have expired, been opened or been deleted\n"
-			for _, args := range [][]string{{"open", recipient, "--yes"}, {"open", owner, "--yes"}, {"delete", owner, "--yes"}} {
+			for _, args := range [][]string{{"receive", recipient, "--yes"}, {"receive", owner, "--yes"}, {"delete", owner, "--yes"}} {
 				if stdout, stderr, code := runCLI(t, "", args...); code != ExitGone || stdout != "" || stderr != notFound {
 					t.Errorf("%s: exit %d, stdout %q, stderr %q", args[0], code, stdout, stderr)
 				}
 			}
-			for _, args := range [][]string{{"open", recipient, "--json"}, {"open", owner, "--json"}, {"delete", owner, "--yes", "--json"}} {
+			for _, args := range [][]string{{"receive", recipient, "--json"}, {"receive", owner, "--json"}, {"delete", owner, "--yes", "--json"}} {
 				stdout, _, code := runCLI(t, "", args...)
 				var failure map[string]any
 				if err := json.Unmarshal([]byte(stdout), &failure); err != nil || code != ExitGone || len(failure) != 2 ||

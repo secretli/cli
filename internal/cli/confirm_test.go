@@ -73,14 +73,14 @@ func TestAOneTimeSecretIsOpenedOnlyWhenAskedFor(t *testing.T) {
 	link, owner := shareText(t, server, "only once\n")
 
 	// No terminal to ask on: --yes has to say so, and nothing is used up.
-	_, stderr, code := runCLI(t, "", "open", link)
+	_, stderr, code := runCLI(t, "", "receive", link)
 	if code != ExitError || !strings.Contains(stderr, "opens only once; use --yes") {
 		t.Errorf("without a terminal: exit %d, stderr %q", code, stderr)
 	}
 
 	// Asked and declined: still nothing used up.
 	asked := answering(t, "n")
-	_, stderr, code = runCLI(t, "", "open", link)
+	_, stderr, code = runCLI(t, "", "receive", link)
 	if code != ExitError || !strings.Contains(stderr, "Not opened; the link still works.") {
 		t.Errorf("declined: exit %d, stderr %q", code, stderr)
 	}
@@ -90,13 +90,13 @@ func TestAOneTimeSecretIsOpenedOnlyWhenAskedFor(t *testing.T) {
 
 	// The owner is told what opening means for the person it was sent to.
 	asked = answering(t, "")
-	if _, _, code = runCLI(t, "", "open", owner); code != ExitError || !strings.Contains(asked.String(), "the person you sent it to won't be able to") {
+	if _, _, code = runCLI(t, "", "receive", owner); code != ExitError || !strings.Contains(asked.String(), "the person you sent it to won't be able to") {
 		t.Errorf("owner, Enter: exit %d, asked %q", code, asked.String())
 	}
 
 	// Yes opens it.
 	answering(t, "y")
-	if stdout, stderr, code := runCLI(t, "", "open", link); code != 0 || stdout != "only once\n" {
+	if stdout, stderr, code := runCLI(t, "", "receive", link); code != 0 || stdout != "only once\n" {
 		t.Errorf("yes: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 }
@@ -105,7 +105,7 @@ func TestAReusableSecretOpensWithoutAQuestion(t *testing.T) {
 	srv := fakeServer(t)
 	link, _ := shareText(t, "--server="+srv.URL, "again and again\n", "--reusable")
 	for range 2 {
-		if stdout, stderr, code := runCLI(t, "", "open", link); code != 0 || stdout != "again and again\n" {
+		if stdout, stderr, code := runCLI(t, "", "receive", link); code != 0 || stdout != "again and again\n" {
 			t.Fatalf("exit %d, stdout %q, stderr %q", code, stdout, stderr)
 		}
 	}
@@ -114,12 +114,9 @@ func TestAReusableSecretOpensWithoutAQuestion(t *testing.T) {
 func TestReceiveNeverLosesTheLink(t *testing.T) {
 	srv := fakeServer(t)
 	server := "--server=" + srv.URL
-	link, _ := shareText(t, server, "handed over\n")
-
 	// Without a terminal and without --yes or --link, receive refuses before
 	// it takes the code, which stays usable.
-	sender := startCLI(t, "", "send", link)
-	transferCode := firstLine(t, sender)
+	sender, transferCode, link := shareWithCode(t, "handed over\n", server)
 	_, stderr, code := runCLI(t, "", "receive", transferCode, server)
 	if code != ExitError || !strings.Contains(stderr, "use --yes to open it anyway, or --link") {
 		t.Errorf("without a terminal: exit %d, stderr %q", code, stderr)
@@ -137,11 +134,11 @@ func TestReceiveNeverLosesTheLink(t *testing.T) {
 		t.Errorf("declined: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
 	if code := exitOf(t, sender); code != 0 {
-		t.Errorf("send: exit %d", code)
+		t.Errorf("share: exit %d", code)
 	}
 
 	// And the link still opens.
-	if stdout, _, code := runCLI(t, "", "open", link, "--yes"); code != 0 || stdout != "handed over\n" {
-		t.Errorf("open afterwards: exit %d, stdout %q", code, stdout)
+	if stdout, _, code := runCLI(t, "", "receive", link, "--yes"); code != 0 || stdout != "handed over\n" {
+		t.Errorf("receive afterwards: exit %d, stdout %q", code, stdout)
 	}
 }
