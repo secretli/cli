@@ -88,6 +88,9 @@ func (e *env) openLink(ctx context.Context, o openOptions, link share.Link) erro
 		if err == nil {
 			return e.printOpened(opened, sink, o.clipboard)
 		}
+		if len(sink.saved) > 0 && !sink.toStdout {
+			e.note("Saved before it stopped: %s, to %s.\n", sink.savedNames(), sink.dir)
+		}
 		// A mistyped password doesn't use the secret up, but the server
 		// counts it, and at the last one it takes deletes the secret. Ask
 		// again at a terminal, saying how many are left.
@@ -377,22 +380,92 @@ func (s *fileSink) File(f bundle.Entry) (io.WriteCloser, error) {
 	if !ok {
 		return nil, fmt.Errorf("%s was not among the files to save", printable(f.Name))
 	}
-	if s.force {
-		// --force replaces what is there rather than writing into it: a
-		// link would carry the content elsewhere, and a hard link would
-		// change another file as well.
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-	}
-	// Always a new file: should something have appeared there since, this
-	// fails rather than write through it.
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // the name is sanitised and confined to the output directory
+	// Written under another name next to its place, so that a file has its
+	// own name only once it is whole.
+	part, err := os.CreateTemp(s.dir, ".secretli-*.part") // readable by its owner alone
 	if err != nil {
 		return nil, err
 	}
-	s.saved = append(s.saved, savedFile{Name: f.Name, Size: f.Size, Path: path})
-	return file, nil
+	return &partFile{sink: s, entry: f, path: path, file: part}, nil
+}
+
+// partFile is a file on its way to its place.
+type partFile struct {
+	sink    *fileSink
+	entry   bundle.Entry
+	path    string
+	file    *os.File
+	written int64
+}
+
+func (p *partFile) Write(b []byte) (int, error) {
+	n, err := p.file.Write(b)
+	p.written += int64(n)
+	return n, err
+}
+
+// Close gives the file its name if all of it was written, and removes what
+// there is otherwise: the download failed or was interrupted.
+func (p *partFile) Close() error {
+	err := p.file.Close()
+	if err == nil && p.written == p.entry.Size {
+		var path string
+		if path, err = p.sink.place(p.file.Name(), p.path); err == nil {
+			p.sink.saved = append(p.sink.saved, savedFile{Name: p.entry.Name, Size: p.entry.Size, Path: path})
+			return nil
+		}
+	}
+	_ = os.Remove(p.file.Name())
+	return err
+}
+
+// place moves a finished file to its path and returns where it went. With
+// --force it replaces what is there rather than writing into it: a link
+// would carry the content elsewhere, and a hard link would change another
+// file as well. Without, it never replaces anything, not even what appeared
+// there since prepare looked: a reusable secret's file is refused then, and
+// a one-time secret's, which exists nowhere else, takes the next free name.
+func (s *fileSink) place(part, path string) (string, error) {
+	if s.force {
+		return path, os.Rename(part, path)
+	}
+	for {
+		err := moveToFree(part, path)
+		if !errors.Is(err, fs.ErrExist) {
+			return path, err
+		}
+		if !s.oneTime {
+			return "", fmt.Errorf("%s exists; use --force to overwrite, or --out for another directory", path)
+		}
+		given := make(map[string]bool, len(s.paths))
+		for _, other := range s.paths {
+			given[strings.ToLower(filepath.Base(other))] = true
+		}
+		if path, err = s.freePath(filepath.Base(path), 2, given); err != nil {
+			return "", err
+		}
+	}
+}
+
+// moveToFree moves a file to a path that nothing takes, or fails with
+// fs.ErrExist. Rename would replace what is there; making a second link
+// under the new name and dropping the first does not.
+func moveToFree(part, path string) error {
+	err := os.Link(part, path)
+	if err == nil {
+		return os.Remove(part)
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return fs.ErrExist
+	}
+	// No hard links here, as on a memory stick: look, then rename.
+	if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
+			return fs.ErrExist
+		}
+		return err
+	}
+	return os.Rename(part, path)
 }
 
 // writeText prints a text secret: into a pipe or a file exactly as it was
@@ -446,14 +519,19 @@ func (e *env) printOpened(opened *share.Opened, sink *fileSink, copyText bool) e
 	if sink.toStdout {
 		return nil
 	}
-	names := make([]string, 0, len(sink.saved))
-	for _, f := range sink.saved {
+	e.done("Saved %s to %s.\n", sink.savedNames(), sink.dir)
+	return nil
+}
+
+// savedNames lists the saved files, with the name on disk where it differs.
+func (s *fileSink) savedNames() string {
+	names := make([]string, 0, len(s.saved))
+	for _, f := range s.saved {
 		name := printable(f.Name)
 		if saved := filepath.Base(f.Path); saved != f.Name {
 			name += " as " + printable(saved)
 		}
 		names = append(names, fmt.Sprintf("%s (%s)", name, formatSize(f.Size)))
 	}
-	e.done("Saved %s to %s.\n", strings.Join(names, ", "), sink.dir)
-	return nil
+	return strings.Join(names, ", ")
 }
