@@ -27,17 +27,17 @@ func ShareStream(t testing.TB, origin, kind string, reusable bool, sources ...bu
 	if err != nil {
 		t.Fatal(err)
 	}
-	return shareBlob(t, origin, kind, reusable, base, blob)
-}
-
-// shareBlob uploads a bundle as one part, with an envelope of kind.
-func shareBlob(t testing.TB, origin, kind string, reusable bool, base *keys.KeySet, blob []byte) link.Link {
-	t.Helper()
-	ctx := context.Background()
 	meta, err := base.EncryptMeta(keys.Meta{Type: kind})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return ShareBlob(t, origin, meta, reusable, base, blob)
+}
+
+// ShareBlob uploads a bundle as one part, with this envelope.
+func ShareBlob(t testing.TB, origin, meta string, reusable bool, base *keys.KeySet, blob []byte) link.Link {
+	t.Helper()
+	ctx := context.Background()
 	enc := base.Encoded()
 	c := api.New(origin)
 	session, err := c.StartUpload(ctx, api.UploadRequest{
