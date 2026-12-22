@@ -66,6 +66,9 @@ type secret struct {
 	wrongBlobTokens int
 }
 
+// sessionLasts is how long a session stays open after its last range.
+const sessionLasts = 15 * time.Minute
+
 // maxWrongBlobTokens is how many wrong blob tokens a secret takes before
 // the server deletes it.
 const maxWrongBlobTokens = 10
@@ -292,6 +295,15 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := r.PathValue("id")
+	// A client may choose the token, and ask again with it: the same session
+	// then, also of a one-time secret that it has used up.
+	token := r.Header.Get("X-Session-Token")
+	if token != "" && s.sessions[token] == id {
+		if sec := s.secrets[id]; sec != nil && r.Header.Get("X-Blob-Token") == sec.req.BlobToken {
+			writeSession(w, token, sec)
+			return
+		}
+	}
 	sec, ok := s.live(id)
 	if !ok {
 		writeError(w, 404, "secret not found", nil)
@@ -309,17 +321,31 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request) {
 	// The owner's own look at a reusable secret is not an opening. A one-time
 	// secret is opened by whoever comes first, the owner included.
 	byOwner := r.Header.Get("X-Deletion-Token") != "" && r.Header.Get("X-Deletion-Token") == sec.req.DeletionToken
-	now := time.Now()
 	if sec.req.BurnAfterRead {
 		sec.consumed = true
 	} else if !byOwner {
 		sec.opened = true
 	}
-	token := randomToken()
+	if token == "" {
+		token = randomToken()
+	}
 	s.sessions[token] = id
+	writeSession(w, token, sec)
+}
+
+func writeSession(w http.ResponseWriter, token string, sec *secret) {
 	writeJSON(w, 201, map[string]any{
-		"session_token": token, "blob_size": len(sec.blob), "expires_at": now.Add(15 * time.Minute).UTC().Format(time.RFC3339), "burn_after_read": sec.req.BurnAfterRead,
+		"session_token": token, "blob_size": len(sec.blob), "expires_at": sessionEnd(sec), "burn_after_read": sec.req.BurnAfterRead,
 	})
+}
+
+// sessionEnd is when a session of the secret ends if it is read from now.
+func sessionEnd(sec *secret) string {
+	end := time.Now().Add(sessionLasts)
+	if sec.expires.Before(end) {
+		end = sec.expires
+	}
+	return end.UTC().Format(time.RFC3339)
 }
 
 func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
@@ -338,6 +364,7 @@ func (s *Server) blob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Session-Expires-At", sessionEnd(sec))
 	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(sec.blob)))
 	w.WriteHeader(http.StatusPartialContent)
 	_, _ = w.Write(sec.blob[start : end+1])

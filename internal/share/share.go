@@ -445,12 +445,18 @@ func Open(ctx context.Context, c *api.Client, link Link, password string, sink S
 
 	// Open fetches a small bundle whole and reads everything after from
 	// that, so the fetcher needs no cache in front of it.
+	//
+	// Every range read moves the end of the session on.
 	fetch := func(ctx context.Context, start, end int64) ([]byte, error) {
-		return c.ReadRange(ctx, enc.PublicID, session.Token, start, end)
+		data, ends, err := c.ReadRange(ctx, enc.PublicID, session.Token, start, end)
+		if !ends.IsZero() {
+			session.ExpiresAt = ends
+		}
+		return data, err
 	}
 	b, err := bundle.Open(ctx, fetch, blobKeys, session.BlobSize)
 	if err != nil {
-		return nil, describeReadError(err)
+		return nil, describeReadError(err, info)
 	}
 	opened := &Opened{Info: *info, Files: b.Files}
 
@@ -463,7 +469,7 @@ func Open(ctx context.Context, c *api.Client, link Link, password string, sink S
 			}
 		}
 		if err := b.DecryptFile(ctx, 0, &buf, track); err != nil {
-			return nil, describeReadError(err)
+			return nil, describeReadError(err, info)
 		}
 		if err := sink.Text(buf.Bytes()); err != nil {
 			return nil, err
@@ -498,7 +504,7 @@ func Open(ctx context.Context, c *api.Client, link Link, password string, sink S
 		}
 	}
 	if err := b.Decrypt(ctx, chosen, sink.File, track); err != nil {
-		return nil, describeReadError(err)
+		return nil, describeReadError(err, info)
 	}
 	return opened, nil
 }
@@ -532,12 +538,24 @@ func describeLookupError(err error) error {
 	return err
 }
 
-func describeReadError(err error) error {
+// describeReadError says what went wrong after a secret was opened. A
+// one-time secret is used up by then, so nobody is told to open it again.
+func describeReadError(err error, info *Info) error {
+	const usedUp = "this one-time secret can't be opened again: ask for a new link"
 	if api.IsStatus(err, http.StatusForbidden) {
-		return errors.New("the download window has closed; open the link again")
+		if !info.Reusable {
+			return errors.New("the time to download it is over, and " + usedUp)
+		}
+		return errors.New("the time to download it is over; open the link again")
 	}
 	if errors.Is(err, keys.ErrDecrypt) {
 		return errors.New("the data does not decrypt with this link: it was damaged in storage or in transit")
+	}
+	if _, ok := errors.AsType[*api.Error](err); ok {
+		if !info.Reusable {
+			return fmt.Errorf("the download failed: %w; %s", err, usedUp)
+		}
+		return fmt.Errorf("the download failed: %w; open the link again", err)
 	}
 	return err
 }
@@ -553,13 +571,32 @@ func describeSourceError(err error) error {
 func describeUploadError(err error) error {
 	if apiErr, ok := errors.AsType[*api.Error](err); ok {
 		switch {
-		case apiErr.Status == http.StatusBadRequest && strings.Contains(apiErr.Message, "maximum size"):
+		case apiErr.Code == api.CodeFileTooLarge,
+			// A server from before codes.
+			apiErr.Code == "" && apiErr.Status == http.StatusBadRequest && strings.Contains(apiErr.Message, "maximum size"):
 			return ErrTooLarge
+		case apiErr.Code == api.CodeUploadBudgetSpent:
+			return fmt.Errorf("this address has uploaded as much as the server takes from one for now; try again %s", waitFor(apiErr.RetryAfter))
 		case apiErr.Status == http.StatusTooManyRequests:
 			return errors.New("the server is rate limiting this address; wait a minute and try again")
 		}
 	}
 	return err
+}
+
+// waitFor turns a Retry-After in seconds into words, rounded up.
+func waitFor(retryAfter string) string {
+	seconds, err := strconv.Atoi(retryAfter)
+	switch {
+	case err != nil || seconds <= 0:
+		return "later"
+	case seconds <= 60:
+		return "in a minute"
+	case seconds <= 90*60:
+		return fmt.Sprintf("in %d minutes", (seconds+59)/60)
+	default:
+		return fmt.Sprintf("in %d hours", (seconds+3599)/3600)
+	}
 }
 
 // uploadTracker adds up how far an upload is. Parts move on their own

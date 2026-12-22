@@ -186,7 +186,7 @@ func TestTheTimeoutLeavesTheBodyAlone(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	data, err := api.New(srv.URL).ReadRange(context.Background(), "id", "session", 0, 7)
+	data, _, err := api.New(srv.URL).ReadRange(context.Background(), "id", "session", 0, 7)
 	if err != nil || string(data) != "01234567" {
 		t.Errorf("read %q, %v", data, err)
 	}

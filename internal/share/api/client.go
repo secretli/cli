@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
@@ -25,11 +26,20 @@ const (
 	// MaxTransientAttempts is how often a request is tried when the failure
 	// looks temporary: a failed connection, rate limiting, or a server error.
 	MaxTransientAttempts = 3
-	maxRetryAfter        = 30 * time.Second
+	// MaxPatientAttempts is the same for the requests that move a secret's
+	// content: opening it, its ranges, its parts and their completion. Too
+	// much would be lost with them, a one-time secret above all, to give up
+	// before a changed network or a restarted server is back: with the waits
+	// in between that is about half a minute.
+	MaxPatientAttempts = 8
+	maxRetryAfter      = 30 * time.Second
+	maxBackoff         = 8 * time.Second
 
 	headerMetadataToken = "X-Metadata-Token" //nolint:gosec // header names, not credentials
 	headerBlobToken     = "X-Blob-Token"     //nolint:gosec // a header name, not a credential
 	headerDeletionToken = "X-Deletion-Token" //nolint:gosec // a header name, not a credential
+	headerSessionToken  = "X-Session-Token"  //nolint:gosec // a header name, not a credential
+	headerSessionEnds   = "X-Session-Expires-At"
 	headerRequestID     = "X-Request-ID"
 	headerPartOffset    = "X-Part-Offset"
 	headerPartSize      = "X-Part-Size"
@@ -42,6 +52,10 @@ const (
 // The answer's body takes as long as it takes. A variable, so that tests can
 // shorten it.
 var ResponseHeaderTimeout = 60 * time.Second
+
+// FirstBackoff is the wait before the second attempt; it doubles from there
+// up to maxBackoff. A variable, so that tests can shorten it.
+var FirstBackoff = 250 * time.Millisecond
 
 // Client talks to one Secretli server.
 type Client struct {
@@ -77,15 +91,25 @@ func refuseRedirects(*http.Request, []*http.Request) error {
 // Error is an answer the server gave that was not a success, or, with
 // Status 0, no answer at all.
 type Error struct {
-	Status     int
-	Message    string
+	Status  int
+	Message string
+	// Code names the reason for programs, such as CodeFileTooLarge. Servers
+	// from before codes leave it empty.
+	Code       string
 	RequestID  string
 	RetryAfter string
 	Details    map[string]any
-	// Timeout is a request the server took and did not answer in time; it
-	// is not sent again.
+	// Timeout is a request the server took and did not answer in time.
 	Timeout bool
+	// brokeOff is an answer that began, a success, and was cut off.
+	brokeOff bool
 }
+
+// The codes the client tells apart; the server's openapi.yaml lists them all.
+const (
+	CodeFileTooLarge      = "file_too_large"
+	CodeUploadBudgetSpent = "upload_budget_spent"
+)
 
 func (e *Error) Error() string {
 	if e.Status == 0 {
@@ -141,10 +165,12 @@ func (c *Client) Metadata(ctx context.Context, publicID, metadataToken string) (
 	}, nil
 }
 
-// RetrievalSession is a window of 15 minutes for reading the blob.
+// RetrievalSession is a window for reading the blob. It ends 15 minutes
+// after the last range was read, and with the secret at the latest.
 type RetrievalSession struct {
-	Token         string
-	BlobSize      int64
+	Token    string
+	BlobSize int64
+	// ExpiresAt is when it ends unless something is read from it.
 	ExpiresAt     time.Time
 	BurnAfterRead bool
 }
@@ -152,6 +178,11 @@ type RetrievalSession struct {
 // StartRetrievalSession opens a secret for reading, which ends a one-time
 // secret. deletionToken, when the caller holds the owner link, marks the
 // owner's own look.
+//
+// The client chooses the session's token. When the answer is lost on its
+// way, the same request again gets the same session, rather than finding the
+// one-time secret already opened, by this very client. A server from before
+// that ignores the token and names its own.
 func (c *Client) StartRetrievalSession(ctx context.Context, publicID, blobToken, deletionToken string) (*RetrievalSession, error) {
 	var body struct {
 		SessionToken  string `json:"session_token"`
@@ -159,11 +190,15 @@ func (c *Client) StartRetrievalSession(ctx context.Context, publicID, blobToken,
 		ExpiresAt     string `json:"expires_at"`
 		BurnAfterRead bool   `json:"burn_after_read"`
 	}
-	headers := http.Header{headerBlobToken: {blobToken}}
+	chosen, err := newSessionToken()
+	if err != nil {
+		return nil, err
+	}
+	headers := http.Header{headerBlobToken: {blobToken}, headerSessionToken: {chosen}}
 	if deletionToken != "" {
 		headers.Set(headerDeletionToken, deletionToken)
 	}
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/secrets/"+publicID+"/retrieval-session", headers, nil, &body); err != nil {
+	if err := c.doJSONPatiently(ctx, http.MethodPost, "/api/v1/secrets/"+publicID+"/retrieval-session", headers, &body); err != nil {
 		return nil, err
 	}
 	expires, err := time.Parse(time.RFC3339, body.ExpiresAt)
@@ -173,28 +208,70 @@ func (c *Client) StartRetrievalSession(ctx context.Context, publicID, blobToken,
 	return &RetrievalSession{Token: body.SessionToken, BlobSize: body.BlobSize, ExpiresAt: expires, BurnAfterRead: body.BurnAfterRead}, nil
 }
 
-// ReadRange reads bundle bytes start to end, both inclusive, within a session.
-func (c *Client) ReadRange(ctx context.Context, publicID, sessionToken string, start, end int64) ([]byte, error) {
+// ReadRange reads bundle bytes start to end, both inclusive, within a
+// session, and says when the session now ends; a server from before sessions
+// moved on says nothing, which is the zero time. When the connection breaks
+// off in the middle, it goes on from there.
+func (c *Client) ReadRange(ctx context.Context, publicID, sessionToken string, start, end int64) ([]byte, time.Time, error) {
+	var (
+		data     bytes.Buffer
+		ends     time.Time
+		patience = patient
+		size     = end - start + 1
+	)
+	for {
+		before := int64(data.Len())
+		seen, err := c.readRangeOnce(ctx, publicID, sessionToken, start+before, end, &data)
+		if !seen.IsZero() {
+			ends = seen
+		}
+		if err == nil {
+			if int64(data.Len()) != size {
+				return nil, ends, &Error{Status: http.StatusPartialContent, Message: "range answer has the wrong size"}
+			}
+			return data.Bytes(), ends, nil
+		}
+		if int64(data.Len())-before >= progressWorthPatience {
+			patience = patient
+		}
+		if err := patience.wait(ctx, err); err != nil {
+			return nil, ends, err
+		}
+	}
+}
+
+// progressWorthPatience is how much of a range has to arrive for the next
+// failure to count as the first again.
+const progressWorthPatience = 64 * 1024
+
+// readRangeOnce appends what arrives of a range to data.
+func (c *Client) readRangeOnce(ctx context.Context, publicID, sessionToken string, start, end int64, data *bytes.Buffer) (time.Time, error) {
 	headers := http.Header{
 		"Authorization": {"Bearer " + sessionToken},
 		"Range":         {fmt.Sprintf("bytes=%d-%d", start, end)},
 	}
-	resp, err := c.do(ctx, http.MethodGet, "/api/v1/secrets/"+publicID+"/blob", headers, nil, 0, nil)
+	resp, err := c.once(ctx, http.MethodGet, "/api/v1/secrets/"+publicID+"/blob", headers, nil, 0, nil)
 	if err != nil {
-		return nil, err
+		return time.Time{}, err
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusPartialContent {
-		return nil, &Error{Status: resp.StatusCode, Message: fmt.Sprintf("expected a partial content answer, got %d", resp.StatusCode), RequestID: resp.Header.Get(headerRequestID)}
+		return time.Time{}, &Error{Status: resp.StatusCode, Message: fmt.Sprintf("expected a partial content answer, got %d", resp.StatusCode), RequestID: resp.Header.Get(headerRequestID)}
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, end-start+2))
+	ends, _ := time.Parse(time.RFC3339, resp.Header.Get(headerSessionEnds))
+	want := end - start + 1
+	// One byte more than asked for shows an answer that is too long.
+	got, err := io.Copy(data, io.LimitReader(resp.Body, want+1))
+	if ctx.Err() != nil {
+		return ends, ctx.Err()
+	}
+	if err == nil && got < want {
+		err = io.ErrUnexpectedEOF
+	}
 	if err != nil {
-		return nil, &Error{Message: err.Error()}
+		return ends, brokenOff(resp, err)
 	}
-	if int64(len(data)) != end-start+1 {
-		return nil, &Error{Status: resp.StatusCode, Message: "range answer has the wrong size"}
-	}
-	return data, nil
+	return ends, nil
 }
 
 // Delete removes a secret for everyone; it needs the owner's deletion token.
@@ -250,8 +327,6 @@ func (c *Client) StartUpload(ctx context.Context, req UploadRequest) (*UploadSes
 	return &UploadSession{ID: body.SessionID, Token: body.UploadToken, PublicID: body.PublicID, PartSize: body.PartSize, BlobSize: body.BlobSize, ExpiresAt: expires}, nil
 }
 
-// UploadPart sends one part of the bundle. Parts are numbered from 1 and
-// every part but the last must be at least 5 MiB.
 // PartProgress hears how a part upload goes, if set. Sent is told how many
 // bytes of the current attempt have gone out; Retrying, that an attempt
 // failed and another will follow, whose bytes count from zero again.
@@ -270,7 +345,7 @@ func (c *Client) UploadPart(ctx context.Context, sessionID, token string, partNu
 		headerPartSHA256: {sha256Hex},
 	}
 	path := fmt.Sprintf("/api/v1/secrets/uploads/%s/parts/%d", sessionID, partNumber)
-	resp, err := c.do(ctx, http.MethodPut, path, headers, data, int64(len(data)), progress)
+	resp, err := c.do(ctx, patient, http.MethodPut, path, headers, data, int64(len(data)), progress)
 	if err != nil {
 		return err
 	}
@@ -285,7 +360,7 @@ func (c *Client) CompleteUpload(ctx context.Context, sessionID, token string) (t
 		ExpiresAt string `json:"expires_at"`
 	}
 	headers := http.Header{"Authorization": {"Bearer " + token}}
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/secrets/uploads/"+sessionID+"/complete", headers, nil, &body); err != nil {
+	if err := c.doJSONPatiently(ctx, http.MethodPost, "/api/v1/secrets/uploads/"+sessionID+"/complete", headers, &body); err != nil {
 		return time.Time{}, err
 	}
 	expires, err := time.Parse(time.RFC3339, body.ExpiresAt)
@@ -303,7 +378,29 @@ func (c *Client) AbortUpload(ctx context.Context, sessionID, token string) error
 
 // doJSON performs a request and decodes a JSON answer into out, if out is set.
 func (c *Client) doJSON(ctx context.Context, method, path string, headers http.Header, body []byte, out any) error {
-	resp, err := c.do(ctx, method, path, headers, body, int64(len(body)), nil)
+	return c.exchange(ctx, brief, method, path, headers, body, out)
+}
+
+// doJSONPatiently is doJSON for the requests that move a secret's content.
+// They carry no body, and repeating one gives the same answer.
+func (c *Client) doJSONPatiently(ctx context.Context, method, path string, headers http.Header, out any) error {
+	return c.exchange(ctx, patient, method, path, headers, nil, out)
+}
+
+func (c *Client) exchange(ctx context.Context, patience patience, method, path string, headers http.Header, body []byte, out any) error {
+	for {
+		err := c.exchangeOnce(ctx, method, path, headers, body, out)
+		if err == nil {
+			return nil
+		}
+		if err := patience.wait(ctx, err); err != nil {
+			return err
+		}
+	}
+}
+
+func (c *Client) exchangeOnce(ctx context.Context, method, path string, headers http.Header, body []byte, out any) error {
+	resp, err := c.once(ctx, method, path, headers, body, int64(len(body)), nil)
 	if err != nil {
 		return err
 	}
@@ -312,37 +409,87 @@ func (c *Client) doJSON(ctx context.Context, method, path string, headers http.H
 		_, _ = io.Copy(io.Discard, resp.Body)
 		return nil
 	}
-	if err := json.UnmarshalRead(resp.Body, out); err != nil {
+	answer, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer))
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err != nil {
+		return brokenOff(resp, err)
+	}
+	if err := json.Unmarshal(answer, out); err != nil {
 		return &Error{Status: resp.StatusCode, Message: "unreadable answer: " + err.Error(), RequestID: resp.Header.Get(headerRequestID)}
 	}
 	return nil
 }
 
+// brokenOff is the error for a success whose body did not arrive whole.
+func brokenOff(resp *http.Response, err error) error {
+	return &Error{Message: "the connection broke off: " + err.Error(), RequestID: resp.Header.Get(headerRequestID), brokeOff: true}
+}
+
+// maxAnswer is more than any JSON answer of the server takes.
+const maxAnswer = 1024 * 1024
+
 // do sends the request, retrying transient failures, and returns a response
-// with a 2xx status; anything else becomes an *Error.
-func (c *Client) do(ctx context.Context, method, path string, headers http.Header, body []byte, contentLength int64, progress *PartProgress) (*http.Response, error) {
-	var lastErr error
-	for attempt := 1; attempt <= MaxTransientAttempts; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
+// with a 2xx status; anything else becomes an *Error. The caller reads the
+// body, and what goes wrong there is not tried again.
+func (c *Client) do(ctx context.Context, patience patience, method, path string, headers http.Header, body []byte, contentLength int64, progress *PartProgress) (*http.Response, error) {
+	for {
 		resp, err := c.once(ctx, method, path, headers, body, contentLength, progress)
 		if err == nil {
 			return resp, nil
 		}
-		lastErr = err
-		var apiErr *Error
-		if !errors.As(err, &apiErr) || !transient(apiErr) || attempt == MaxTransientAttempts {
+		if patience.worn(err) {
 			return nil, err
 		}
 		if progress != nil && progress.Retrying != nil {
 			progress.Retrying()
 		}
-		if err := sleep(ctx, retryDelay(attempt, apiErr.RetryAfter)); err != nil {
+		if err := patience.wait(ctx, err); err != nil {
 			return nil, err
 		}
 	}
-	return nil, lastErr
+}
+
+// patience is how much failing one request may still do.
+type patience struct {
+	attempts int
+	// timeouts is how many times a request the server took and did not
+	// answer in time is sent again. It has had its full wait by then.
+	timeouts int
+	// repeats is a request that gives the same answer again, so that it can
+	// be made again even after the server has carried it out.
+	repeats bool
+	failed  int
+}
+
+var (
+	brief   = patience{attempts: MaxTransientAttempts}
+	patient = patience{attempts: MaxPatientAttempts, timeouts: 1, repeats: true}
+)
+
+// worn reports whether err is final: not the kind that passes, or one too many.
+func (p *patience) worn(err error) bool {
+	apiErr, ok := errors.AsType[*Error](err)
+	return !ok || !transient(apiErr) || p.failed+1 >= p.attempts ||
+		(apiErr.Timeout && p.timeouts == 0) || (apiErr.brokeOff && !p.repeats)
+}
+
+// wait waits before the next attempt after err, or returns the error to
+// give up with.
+func (p *patience) wait(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if p.worn(err) {
+		return err
+	}
+	apiErr, _ := errors.AsType[*Error](err)
+	p.failed++
+	if apiErr.Timeout {
+		p.timeouts--
+	}
+	return sleep(ctx, retryDelay(p.failed, apiErr.RetryAfter))
 }
 
 func (c *Client) once(ctx context.Context, method, path string, headers http.Header, body []byte, contentLength int64, progress *PartProgress) (*http.Response, error) {
@@ -406,12 +553,14 @@ func (c *Client) once(ctx context.Context, method, path string, headers http.Hea
 	}
 	var payload struct {
 		Error   string         `json:"error"`
+		Code    string         `json:"code"`
 		Details map[string]any `json:"details"`
 	}
 	if err := json.UnmarshalRead(io.LimitReader(resp.Body, 64*1024), &payload); err == nil {
 		if payload.Error != "" {
 			apiErr.Message = payload.Error
 		}
+		apiErr.Code = payload.Code
 		apiErr.Details = payload.Details
 	}
 	return nil, apiErr
@@ -425,15 +574,12 @@ func noAnswer(err error, sent bool) bool {
 	return sent && ok && netErr.Timeout()
 }
 
-// transient is a failure worth retrying: a connection that failed, timeouts
-// while connecting included, rate limiting, or a server error. Client
-// errors are final, and so is a server that took the request and did not
-// answer in time: it has had its full wait already, asking again would make
-// the wait three times as long, and it may still be working on a request
-// that is no use twice, such as opening a one-time secret.
+// transient is a failure that may pass: a connection that failed, timeouts
+// included, rate limiting, or a server error. Client errors are final. How
+// often a timeout is worth another try is the patience's to say: the server
+// took the request and has had its full wait already.
 func transient(err *Error) bool {
-	status := err.Status
-	return (status == 0 && !err.Timeout) || status == http.StatusTooManyRequests || status >= 500
+	return err.Status == 0 || err.Status == http.StatusTooManyRequests || err.Status >= 500
 }
 
 func retryDelay(attempt int, retryAfter string) time.Duration {
@@ -442,7 +588,7 @@ func retryDelay(attempt int, retryAfter string) time.Duration {
 			return min(time.Duration(seconds)*time.Second, maxRetryAfter)
 		}
 	}
-	return time.Duration(attempt) * 250 * time.Millisecond
+	return min(FirstBackoff<<(attempt-1), maxBackoff)
 }
 
 func sleep(ctx context.Context, d time.Duration) error {
@@ -454,6 +600,15 @@ func sleep(ctx context.Context, d time.Duration) error {
 	case <-timer.C:
 		return nil
 	}
+}
+
+// newSessionToken is a retrieval session's token, 32 random bytes.
+func newSessionToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("session token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b[:]), nil
 }
 
 func newRequestID() string {

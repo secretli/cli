@@ -5,6 +5,8 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"github.com/secretli/cli/internal/share/api"
 )
 
 // runAsCommand, set to 1 in the environment, makes the test binary the
@@ -51,6 +53,7 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(Main(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
+	api.FirstBackoff = time.Millisecond // the tests that fail requests don't wait
 	openTTY = func() (*terminal, error) { return nil, errNoTerminal }
 	clipboard = noClipboard{}
 	startClipboardClearer = func(string, time.Duration) error { return errors.New("not in tests") }

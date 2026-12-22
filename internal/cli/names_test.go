@@ -65,14 +65,20 @@ func TestDiskNames(t *testing.T) {
 	}
 }
 
+// entries are the bundle's entries for files that saveAll writes.
+func entries(names ...string) []bundle.Entry {
+	files := make([]bundle.Entry, len(names))
+	for i, name := range names {
+		files[i] = bundle.Entry{Index: i, Name: name, Size: int64(len("content of " + name))}
+	}
+	return files
+}
+
 // saveAll saves files with these names and contents as open does, without
 // a terminal: every file is chosen.
 func saveAll(t *testing.T, sink *fileSink, names []string) error {
 	t.Helper()
-	files := make([]bundle.Entry, len(names))
-	for i, name := range names {
-		files[i] = bundle.Entry{Index: i, Name: name, Size: int64(len(name))}
-	}
+	files := entries(names...)
 	if err := sink.prepare(files, nil); err != nil {
 		return err
 	}
